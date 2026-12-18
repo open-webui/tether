@@ -368,6 +368,12 @@ export class Connections {
     else await this.restartTerminal()
   }
 
+  private async refreshGuest(id: string, force = false): Promise<AccessToken | null> {
+    // Cookie-authenticated WebUI renews itself. Its paired bearer stays in the main process.
+    if (this.sessions.credential(id)?.embedded) return null
+    return this.sessions.refresh(id, force)
+  }
+
   private registerIPC(): void {
     ipcMain.handle('terminal:height', (event, height: number) => {
       this.shellSender(event)
@@ -667,12 +673,9 @@ export class Connections {
     ipcMain.handle('tether:login', (event, token: string) =>
       this.sessions.signedIn(this.guestSender(event), token)
     )
-    ipcMain.handle('tether:refresh', (event, force?: boolean) => {
-      const id = this.guestSender(event)
-      // Cookie-authenticated WebUI renews itself. Its paired bearer stays in the main process.
-      if (this.sessions.credential(id)?.embedded) return null
-      return this.sessions.refresh(id, force === true)
-    })
+    ipcMain.handle('tether:refresh', (event, force?: boolean) =>
+      this.refreshGuest(this.guestSender(event), force === true)
+    )
     ipcMain.handle('tether:logout', (event) => this.sessions.signedOut(this.guestSender(event)))
     ipcMain.handle('tether:theme', async (event, value: unknown) => {
       const id = this.guestSender(event)
@@ -879,8 +882,7 @@ export class Connections {
       toolSignIn = attempt
       const { signal } = attempt
       try {
-        const credential = this.sessions.credential(connection.id)
-        const access = credential?.embedded ? null : await this.sessions.refresh(connection.id)
+        const access = await this.refreshGuest(connection.id)
         if (signal.aborted || parent.isDestroyed()) return
         if (access && access.expiresAt !== null && access.expiresAt <= Date.now() / 1000)
           throw new Error('WebUI session expired.')
