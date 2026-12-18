@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-18
+
+### Fixed
+
+- **Approve your computer in Open WebUI 0.14.2.** Tether could stay stuck at “Running locally · Not connected to WebUI” and your computer would never appear under “Your devices”. Tether now opens the confirmation window when Open WebUI asks you to approve the computer.
+- **Sign in to tools from a chat.** Selecting an MCP or OpenAPI tool that requires sign-in now opens the provider’s sign-in page in a separate window. After you sign in, Tether reloads the chat with the tool selected. If you cancel or sign-in fails, the tool stays unselected and you can try again.
+- **Open Terminal installs again.** First-time setup no longer stops with “unexpected argument '--native-tls' found”. If you saw this error, retry the installation in Settings → Open Terminal.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
