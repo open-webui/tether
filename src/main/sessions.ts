@@ -6,6 +6,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import {
   belongsToConnection,
   endpoint,
+  requiresDeviceConfirmation,
   type AccessToken,
   type Connection
 } from '../shared/connections'
@@ -326,8 +327,8 @@ export class Sessions {
       }
     )
     if (sessionId && response.status === 403) {
-      const error = (await response.json().catch(() => null)) as { detail?: string } | null
-      if (error?.detail === 'reauthentication_required') throw new ConfirmationRequired()
+      const error = await response.json().catch(() => null)
+      if (requiresDeviceConfirmation(error?.detail)) throw new ConfirmationRequired()
     }
     if (!response.ok) throw new RequestError(response.status)
     return response.json() as Promise<T>
@@ -480,7 +481,7 @@ export class Sessions {
         } catch (error) {
           if (!(error instanceof ConfirmationRequired)) throw error
           this.unchanged(id, version)
-          // A restored browser can outlive the five-minute login window.
+          // WebUI may require device approval, reauthentication, or both.
           // Resume this same PKCE request in its profile, without a native bridge.
           const webPreferences = {
             session: profile,

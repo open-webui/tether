@@ -205,7 +205,7 @@ export class Runtime {
         'uv',
         'pip',
         'install',
-        '--native-tls',
+        '--system-certs',
         '--python',
         this.executable,
         ...(reinstall ? ['--reinstall', '--no-cache'] : []),

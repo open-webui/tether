@@ -2,15 +2,36 @@ import { BrowserWindow, type Session } from 'electron'
 import { belongsToConnection, type Connection } from '../shared/connections'
 import { connectionHeaders } from '../shared/connectionHeaders'
 
+// Electron keeps only one onBeforeSendHeaders listener per session. Handle the
+// sign-in window here so custom gateway headers keep their usual scope.
+const authorizations = new WeakMap<Electron.WebContents, { url: string; bearer: string }>()
+
+export function authorizeNavigation(contents: Electron.WebContents, url: string, token: string): void {
+  authorizations.set(contents, { url, bearer: 'Bearer ' + token })
+  contents.once('destroyed', () => authorizations.delete(contents))
+}
+
 export function configureAccessHeaders(profile: Session, connection: Connection): void {
   const scoped = { ...connection, headers: { ...connection.headers } }
   const names = new Set(Object.keys(scoped.headers))
-  if (!names.size) return
-  profile.webRequest.onBeforeSendHeaders((details, callback) => {
+  const filter: Electron.WebRequestFilter = { urls: ['<all_urls>'] }
+  if (!names.size) filter.types = ['mainFrame']
+  profile.webRequest.onBeforeSendHeaders(filter, (details, callback) => {
+    const auth = details.resourceType === 'mainFrame' && details.webContents
+      ? authorizations.get(details.webContents)
+      : undefined
+    if (!names.size && !auth) return callback({})
     // Redirects can carry custom headers forward, so strip them before reapplying the scope.
     const headers = Object.fromEntries(
-      Object.entries(details.requestHeaders).filter(([name]) => !names.has(name.toLowerCase()))
+      Object.entries(details.requestHeaders).filter(([name, value]) =>
+        !names.has(name.toLowerCase()) &&
+        !(auth && name.toLowerCase() === 'authorization' && value === auth.bearer)
+      )
     )
+    if (auth && details.method === 'GET' && details.url === auth.url) {
+      headers.Authorization = auth.bearer
+      auth.url = '' // Only the first request, even if a provider navigates back here.
+    }
     callback({ requestHeaders: { ...headers, ...connectionHeaders(scoped, details.url) } })
   })
 }

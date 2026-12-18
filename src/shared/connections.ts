@@ -65,6 +65,16 @@ export function endpoint(url: string, path: string): string {
   return url.replace(/\/+$/, '') + '/' + path.replace(/^\/+/, '')
 }
 
+export function requiresDeviceConfirmation(detail: unknown): boolean {
+  return (
+    detail === 'reauthentication_required' ||
+    (typeof detail === 'object' &&
+      detail !== null &&
+      'code' in detail &&
+      detail.code === 'confirm_device_login')
+  )
+}
+
 export const connectionRedirectError =
   'WebUI redirects to a different address. Edit the connection to use its final address, including https:// if required.'
 
