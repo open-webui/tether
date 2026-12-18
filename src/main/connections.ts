@@ -19,6 +19,7 @@ import {
   connectionInfo,
   endpoint,
   normalizeURL,
+  toolOAuthClient,
   type AccessToken,
   type Connection,
   type ConnectionInput,
@@ -32,7 +33,7 @@ import { spawnPty } from './process/nativePty'
 import { attachTerminal } from './process/terminalChannel'
 import { confirmationPopup, Sessions } from './sessions'
 import { connectionSession, validateConnection } from './network'
-import { accessCookies, accessHeaders, isAccessLogin } from './access'
+import { accessCookies, accessHeaders, isAccessLogin, signInWindow } from './access'
 import { OpenTerminal, openTerminalDestination, type TerminalHandle } from './terminal'
 import { Relay, type RelayDestination } from './relay'
 import { Store } from './store'
@@ -866,6 +867,57 @@ export class Connections {
         accessSignIn = false
       }
     })
+    let toolSignIn: AbortController | undefined
+    view.webContents.once('destroyed', () => toolSignIn?.abort())
+    const connectTool = async (address: string, client: string): Promise<void> => {
+      const guest = view.webContents
+      const parent = this.window
+      if (!parent || !belongsToConnection(guest.getURL(), connection.url)) return
+      // A second selection replaces the pending tool in WebUI's sessionStorage.
+      toolSignIn?.abort()
+      const attempt = new AbortController()
+      toolSignIn = attempt
+      const { signal } = attempt
+      try {
+        const credential = this.sessions.credential(connection.id)
+        const access = credential?.embedded ? null : await this.sessions.refresh(connection.id)
+        if (signal.aborted || parent.isDestroyed()) return
+        if (access && access.expiresAt !== null && access.expiresAt <= Date.now() / 1000)
+          throw new Error('WebUI session expired.')
+        const url = new URL(address)
+        url.hash = ''
+        url.pathname = url.pathname.replace(/\/$/, '')
+        const connected = await signInWindow(connection, guest.session, {
+          parent,
+          signal,
+          client,
+          url: url.href,
+          token: access?.token
+        })
+        if (signal.aborted || !belongsToConnection(guest.getURL(), connection.url)) return
+        if (connected) {
+          // WebUI reads tool authentication and restores the selection on load.
+          guest.reload()
+          return
+        }
+      } catch {
+        if (signal.aborted) return
+        if (!parent.isDestroyed())
+          void dialog.showMessageBox(parent, {
+            type: 'warning',
+            message: t('dialogs.toolSignInFailed')
+          })
+      } finally {
+        if (toolSignIn === attempt) toolSignIn = undefined
+      }
+      // WebUI would otherwise select the tool after a failed or cancelled attempt.
+      if (belongsToConnection(guest.getURL(), connection.url))
+        await guest
+          .executeJavaScript(
+            "sessionStorage.removeItem('pendingOAuthToolId');sessionStorage.removeItem('oauthRedirectInProgressToolId')"
+          )
+          .catch(() => {})
+    }
     const navigate = (
       event: Electron.Event,
       address: string,
@@ -876,6 +928,12 @@ export class Connections {
       if (isMainFrame === false) return
       if (isAccessLogin(address, connection.url)) accessSignIn = true
       if (belongsToConnection(address, connection.url)) {
+        const tool = toolOAuthClient(connection.url, address, 'authorize')
+        if (tool) {
+          event.preventDefault()
+          void connectTool(address, tool)
+          return
+        }
         const provider = oauthProvider(address)
         if (provider && !legacySignIn) {
           event.preventDefault()
@@ -898,6 +956,11 @@ export class Connections {
     )
     view.webContents.setWindowOpenHandler(({ url, disposition, features }) => {
       if (isAccessLogin(url, connection.url)) accessSignIn = true
+      const tool = toolOAuthClient(connection.url, url, 'authorize')
+      if (tool) {
+        void connectTool(url, tool)
+        return { action: 'deny' }
+      }
       const provider = oauthProvider(url)
       if (provider && !legacySignIn) {
         void signIn(url, provider)

@@ -224,6 +224,7 @@
   "menu.logs": "Open Logs",
   "menu.github": "Open WebUI Tether on GitHub",
   "menu.shortcut": "Open WebUI Tether shortcut",
+  "dialogs.toolSignInFailed": "Could not connect the tool. Try signing in again.",
   "dialogs.resetConfirm": "Factory reset?",
   "dialogs.resetDetails": "This will remove Open WebUI Tether’s installed runtimes and packages, settings, saved connections, and local sign-in data. Open WebUI Tether will restart. Your hosted WebUI data and personal files will not be deleted.",
   "dialogs.installConfirm": "Install or update Open Terminal?",

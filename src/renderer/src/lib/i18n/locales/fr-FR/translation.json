@@ -217,6 +217,7 @@
   "menu.logs": "Ouvrir les journaux",
   "menu.github": "Open WebUI Tether sur GitHub",
   "menu.shortcut": "Raccourci Open WebUI Tether",
+  "dialogs.toolSignInFailed": "Impossible de connecter l’outil. Réessayez de vous connecter.",
   "dialogs.resetConfirm": "Rétablir les paramètres d’usine ?",
   "dialogs.resetDetails": "Cette opération supprimera les environnements d’exécution et les paquets installés par Open WebUI Tether, les paramètres, les connexions enregistrées et les données de connexion locales. Open WebUI Tether redémarrera. Vos données WebUI hébergées et vos fichiers personnels ne seront pas supprimés.",
   "dialogs.installConfirm": "Installer ou mettre à jour Open Terminal ?",

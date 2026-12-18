@@ -144,3 +144,24 @@ export function belongsToConnection(address: string, connectionURL: string): boo
     return false
   }
 }
+
+// WebUI uses IDs such as "mcp:my-server". The callback may encode the colon
+// differently from the authorize link, but the ID must be one path segment.
+export function toolOAuthClient(
+  connectionURL: string,
+  address: string,
+  action: 'authorize' | 'callback'
+): string | undefined {
+  if (!belongsToConnection(address, connectionURL)) return
+  const url = new URL(address)
+  const root = new URL(endpoint(connectionURL, 'oauth/clients/')).pathname
+  if (url.username || url.password || !url.pathname.startsWith(root)) return
+  const match = /^([^/]+)\/(authorize|callback)\/?$/.exec(url.pathname.slice(root.length))
+  if (match?.[2] !== action) return
+  try {
+    const client = decodeURIComponent(match[1])
+    return /[/\\?#]/.test(client) ? undefined : client
+  } catch {
+    return
+  }
+}

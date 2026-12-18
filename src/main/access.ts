@@ -1,15 +1,10 @@
-import { BrowserWindow, type Session } from 'electron'
-import { belongsToConnection, type Connection } from '../shared/connections'
+import { BrowserWindow, type Session, type WebContents } from 'electron'
+import { belongsToConnection, toolOAuthClient, type Connection } from '../shared/connections'
 import { connectionHeaders } from '../shared/connectionHeaders'
 
 // Electron keeps only one onBeforeSendHeaders listener per session. Handle the
 // sign-in window here so custom gateway headers keep their usual scope.
-const authorizations = new WeakMap<Electron.WebContents, { url: string; bearer: string }>()
-
-export function authorizeNavigation(contents: Electron.WebContents, url: string, token: string): void {
-  authorizations.set(contents, { url, bearer: 'Bearer ' + token })
-  contents.once('destroyed', () => authorizations.delete(contents))
-}
+const authorizations = new WeakMap<WebContents, { url: string; bearer: string }>()
 
 export function configureAccessHeaders(profile: Session, connection: Connection): void {
   const scoped = { ...connection, headers: { ...connection.headers } }
@@ -17,15 +12,17 @@ export function configureAccessHeaders(profile: Session, connection: Connection)
   const filter: Electron.WebRequestFilter = { urls: ['<all_urls>'] }
   if (!names.size) filter.types = ['mainFrame']
   profile.webRequest.onBeforeSendHeaders(filter, (details, callback) => {
-    const auth = details.resourceType === 'mainFrame' && details.webContents
-      ? authorizations.get(details.webContents)
-      : undefined
+    const auth =
+      details.resourceType === 'mainFrame' && details.webContents
+        ? authorizations.get(details.webContents)
+        : undefined
     if (!names.size && !auth) return callback({})
     // Redirects can carry custom headers forward, so strip them before reapplying the scope.
     const headers = Object.fromEntries(
-      Object.entries(details.requestHeaders).filter(([name, value]) =>
-        !names.has(name.toLowerCase()) &&
-        !(auth && name.toLowerCase() === 'authorization' && value === auth.bearer)
+      Object.entries(details.requestHeaders).filter(
+        ([name, value]) =>
+          !names.has(name.toLowerCase()) &&
+          !(auth && name.toLowerCase() === 'authorization' && value === auth.bearer)
       )
     )
     if (auth && details.method === 'GET' && details.url === auth.url) {
@@ -89,60 +86,113 @@ export async function signInToAccess(
   address: string
 ): Promise<void> {
   if (!isAccessLogin(address, connection.url)) throw new Error('Invalid Access login address.')
-  const preferences = {
+  if (!(await signInWindow(connection, profile))) throw new Error('Access sign-in cancelled.')
+}
+
+interface ToolSignIn {
+  parent: BrowserWindow
+  signal: AbortSignal
+  client: string
+  url: string
+  token?: string
+}
+
+// Access and tool providers can open additional login windows. Keep them in
+// the same cookie jar as WebUI, without giving them the guest preload.
+export async function signInWindow(
+  connection: Connection,
+  profile: Session,
+  tool?: ToolSignIn
+): Promise<boolean> {
+  const webPreferences = {
     session: profile,
     sandbox: true,
     contextIsolation: true,
     nodeIntegration: false
   }
   const window = new BrowserWindow({
+    parent: tool?.parent,
     width: 600,
     height: 760,
+    autoHideMenuBar: true,
     title: 'Sign in to ' + new URL(connection.url).host,
-    webPreferences: preferences
+    webPreferences
   })
-  await new Promise<void>((resolve, reject) => {
-    const windows = new Set([window])
-    let finished = false
-    const finish = (error?: Error): void => {
-      if (finished) return
-      finished = true
-      clearTimeout(timer)
-      for (const popup of windows) if (!popup.isDestroyed()) popup.destroy()
-      if (error) reject(error)
-      else resolve()
-    }
-    const timer = setTimeout(() => finish(new Error('Access sign-in timed out.')), 600000)
-    const attach = (popup: BrowserWindow): void => {
-      windows.add(popup)
-      const navigate = (event: Electron.Event, url: string): void => {
-        if (!url.startsWith('https://') && !belongsToConnection(url, connection.url))
-          event.preventDefault()
-      }
-      popup.webContents.on('will-navigate', navigate)
-      popup.webContents.on('will-redirect', navigate)
-      popup.webContents.setWindowOpenHandler(({ url }) =>
-        url === 'about:blank' || url.startsWith('https://')
-          ? { action: 'allow', overrideBrowserWindowOptions: { webPreferences: preferences } }
-          : { action: 'deny' }
+  const windows = new Map<number, BrowserWindow>()
+  const { promise, resolve, reject } = Promise.withResolvers<boolean>()
+  const cancel = (): void => resolve(false)
+  const timer = setTimeout(() => reject(new Error('Sign-in timed out.')), 600000)
+  const allowed = (url: string): boolean =>
+    url.startsWith('https://') || (!!tool && url.startsWith('http://'))
+  const navigate = (event: Electron.Event, url: string): void => {
+    if (!allowed(url) && !belongsToConnection(url, connection.url)) event.preventDefault()
+  }
+  const isWebUIRoot = (url: URL): boolean =>
+    !url.username &&
+    !url.password &&
+    url.origin + url.pathname.replace(/\/$/, '') === connection.url
+  const attach = (popup: BrowserWindow): void => {
+    const contents = popup.webContents
+    const id = contents.id
+    windows.set(id, popup)
+    popup.once('closed', () => windows.delete(id))
+    contents.on('will-navigate', navigate)
+    contents.on('will-redirect', navigate)
+    contents.setWindowOpenHandler(({ url }) =>
+      url === 'about:blank' || allowed(url)
+        ? { action: 'allow', overrideBrowserWindowOptions: { webPreferences } }
+        : { action: 'deny' }
+    )
+    contents.on('did-create-window', attach)
+    contents.on('did-navigate', (_event, url, status) => {
+      if (!belongsToConnection(url, connection.url)) return
+      if (!tool && !/^\/cdn-cgi\/access(?:\/|$)/.test(new URL(url).pathname)) resolve(true)
+      if (
+        tool &&
+        (status >= 400 ||
+          isWebUIRoot(new URL(url)) ||
+          toolOAuthClient(connection.url, url, 'callback'))
       )
-      popup.webContents.on('did-create-window', attach)
-      popup.webContents.on('did-navigate', (_event, url) => {
-        if (
-          belongsToConnection(url, connection.url) &&
-          !/^\/cdn-cgi\/access(?:\/|$)/.test(new URL(url).pathname)
-        )
-          finish()
-      })
-      popup.webContents.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
-        if (mainFrame && code !== -3) finish(new Error(description))
-      })
-    }
-    attach(window)
-    window.on('closed', () => finish(new Error('Access sign-in cancelled.')))
-    // Start in this session so Access's login state and callback cookies stay together.
-    void window.loadURL(connection.url).catch((error) => {
-      if (error.code !== 'ERR_ABORTED') finish(error)
+        reject(new Error('Tool sign-in failed.'))
     })
-  })
+    contents.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
+      if (mainFrame && code !== -3) reject(new Error(description))
+    })
+  }
+  attach(window)
+  window.once('close', cancel)
+  window.once('closed', cancel)
+  if (tool) {
+    tool.signal.addEventListener('abort', cancel)
+    if (tool.token)
+      authorizations.set(window.webContents, { url: tool.url, bearer: 'Bearer ' + tool.token })
+
+    // Only the matching client's callback redirect can complete this flow.
+    // WebUI stores the tool token server-side and redirects to / or /?error=.
+    profile.webRequest.onBeforeRedirect(
+      { urls: ['<all_urls>'], types: ['mainFrame'] },
+      (details) => {
+        if (!details.webContentsId || !windows.has(details.webContentsId)) return
+        const client = toolOAuthClient(connection.url, details.url, 'callback')
+        if (!client) return
+        const target = new URL(details.redirectURL)
+        if (client === tool.client && isWebUIRoot(target) && !target.searchParams.has('error'))
+          resolve(true)
+        else reject(new Error('Tool sign-in failed.'))
+      }
+    )
+  }
+  try {
+    void window.loadURL(tool?.url ?? connection.url).catch((error) => {
+      if (error.code !== 'ERR_ABORTED') reject(error)
+    })
+    return await promise
+  } finally {
+    clearTimeout(timer)
+    if (tool) {
+      tool.signal.removeEventListener('abort', cancel)
+      profile.webRequest.onBeforeRedirect(null)
+    }
+    for (const popup of windows.values()) if (!popup.isDestroyed()) popup.destroy()
+  }
 }
