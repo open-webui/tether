@@ -1,5 +1,5 @@
 import type { ToolConnectionInfo, ToolConnectionInput } from './toolConnections'
-import type { AppConfig, RuntimeState } from './config'
+import type { AppConfig, ConfigPatch, RuntimeState } from './config'
 import type { ConnectionInput, ConnectionState } from './connections'
 import type { TerminalTarget, TerminalOutput } from './terminal'
 import type { UpdateState } from './updater'
@@ -40,7 +40,7 @@ export interface TetherAPI {
   onConfigChanged: (callback: (config: AppConfig) => void) => () => void
   getLaunchAtLogin: () => Promise<boolean>
   setLaunchAtLogin: (enabled: boolean) => Promise<boolean>
-  setConfig: (config: Partial<AppConfig>) => Promise<void>
+  setConfig: (config: ConfigPatch) => Promise<void>
   getRuntimeState: () => Promise<RuntimeState>
   installPackage: () => Promise<void>
   uninstallPackage: () => Promise<void>

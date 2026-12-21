@@ -127,6 +127,10 @@ export interface AppConfig extends GeneralConfig {
   localServer: LocalServerConfig
 }
 
+export interface ConfigPatch extends Partial<GeneralConfig> {
+  localServer?: Omit<LocalServerConfig, 'sandbox'> & { sandbox?: SandboxConfig }
+}
+
 export interface RuntimeState {
   sandbox?: SandboxState
   version: string | null
@@ -136,10 +140,14 @@ export interface RuntimeState {
   error: string
 }
 
-export function parseLocalServerConfig(value: unknown): LocalServerConfig {
+export function parseLocalServerConfig(
+  value: unknown,
+  currentSandbox?: SandboxConfig
+): LocalServerConfig {
   if (!value || typeof value !== 'object') throw new Error('Invalid Open Terminal settings')
   const config = value as LocalServerConfig
-  const sandbox = parseSandboxConfig(config.sandbox)
+  // Only Apply sends a policy. An autosave must preserve the policy at commit time.
+  const sandbox = parseSandboxConfig(config.sandbox === undefined ? currentSandbox : config.sandbox)
   if (config.enabled !== undefined && typeof config.enabled !== 'boolean')
     throw new Error('Invalid Open Terminal settings')
   if (typeof config.version !== 'string' || typeof config.autoUpdate !== 'boolean')

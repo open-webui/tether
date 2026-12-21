@@ -1,3 +1,8 @@
+<script module lang="ts">
+  // Reopening Settings must wait for Apply even if the previous panel unmounted.
+  let saving: Promise<void> = Promise.resolve()
+</script>
+
 <script lang="ts">
   /* eslint-disable svelte/no-at-html-tags -- Icons are static SVG imports from Iconoir. */
   import i18n from '../../lib/i18n'
@@ -89,7 +94,6 @@
   let installing = $state(false)
   let uninstalling = $state(false)
   let error = $state('')
-  let saving: Promise<void> = Promise.resolve()
   const busy = $derived(
     runtime.busy || installing || uninstalling || restarting || transportSaving || !loaded
   )
@@ -132,25 +136,25 @@
     saveSettings()
   }
 
-  async function save(sandbox: SandboxConfig = savedSandbox): Promise<void> {
+  async function save(sandbox?: SandboxConfig): Promise<void> {
     const entries = env.filter((row) => row.name.trim() || row.value)
     const names = entries.map((row) => row.name.trim().toUpperCase())
     if (new Set(names).size !== names.length)
       throw new Error($i18n.t('settings.terminal.uniqueVariables'))
-    const config = {
-      localServer: parseLocalServerConfig({
-        enabled,
-        version,
-        autoUpdate,
-        httpEnabled,
-        httpHost,
-        homeDirectory,
-        sandbox,
-        env: Object.fromEntries(entries.map((row) => [row.name.trim(), row.value]))
-      })
-    }
-    saving = saving.catch(() => {}).then(() => window.api.setConfig(config))
-    return saving
+    const { sandbox: policy, ...settings } = parseLocalServerConfig({
+      enabled,
+      version,
+      autoUpdate,
+      httpEnabled,
+      httpHost,
+      homeDirectory,
+      sandbox: sandbox ?? savedSandbox,
+      env: Object.fromEntries(entries.map((row) => [row.name.trim(), row.value]))
+    })
+    const localServer = sandbox ? { ...settings, sandbox: policy } : settings
+    const operation = saving.then(() => window.api.setConfig({ localServer }))
+    saving = operation.catch(() => {})
+    return operation
   }
 
   async function chooseWorkspace(): Promise<void> {
@@ -169,7 +173,7 @@
     error = ''
     sandboxError = ''
     try {
-      await save(pendingSandbox)
+      await save(applySandbox ? pendingSandbox : undefined)
       if (!applySandbox) {
         await window.api.restartTerminal()
         return
@@ -257,7 +261,7 @@
     uninstalling = true
     error = ''
     try {
-      await saving.catch(() => {})
+      await saving
       await window.api.uninstallPackage()
     } catch (cause) {
       error = String(cause).replace(/^Error: /, '')
@@ -277,11 +281,10 @@
     const unsubscribe = window.api.onRuntimeState((state) => {
       runtime = state
     })
-    void Promise.all([
-      window.api.getConfig(),
-      window.api.getRuntimeState(),
-      window.api.getAppInfo()
-    ])
+    void saving
+      .then(() =>
+        Promise.all([window.api.getConfig(), window.api.getRuntimeState(), window.api.getAppInfo()])
+      )
       .then(([config, state, info]) => {
         if (disposed) return
         version = config.localServer.version

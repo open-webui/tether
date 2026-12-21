@@ -31,7 +31,12 @@ import {
   setAutomaticUpdates
 } from './updater'
 import type { AppInfo } from '../shared/api'
-import { parseGeneralConfig, parseLocalServerConfig, type AppConfig } from '../shared/config'
+import {
+  parseGeneralConfig,
+  parseLocalServerConfig,
+  type AppConfig,
+  type ConfigPatch
+} from '../shared/config'
 import { sandboxConfigChanged } from '../shared/sandbox'
 import { getSandboxSupport, sandboxForbiddenPaths } from './sandbox'
 import { validateWorkspace } from './sandbox/policy'
@@ -238,13 +243,15 @@ function saveConfig(value: unknown, syncTheme = true): Promise<void> {
   const operation = savingConfig.then(async () => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
       throw new Error('Invalid settings')
-    const patch = value as Partial<AppConfig>
+    const patch = value as ConfigPatch
     const store = connections.store
     const previous = store.general
     const previousServer = store.localServer
     const next = parseGeneralConfig({ ...previous, ...patch })
     const localServer =
-      'localServer' in patch ? parseLocalServerConfig(patch.localServer) : previousServer
+      'localServer' in patch
+        ? parseLocalServerConfig(patch.localServer, previousServer.sandbox)
+        : previousServer
     if (localServer.enabled !== previousServer.enabled)
       throw new Error('Install Open Terminal from Settings to enable it.')
     const sandboxChanged = sandboxConfigChanged(previousServer.sandbox, localServer.sandbox)
