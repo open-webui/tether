@@ -1111,13 +1111,8 @@ export class Connections {
         entry.terminalRetry = undefined
         entry.handle = undefined
         entry.relay?.setService('open_terminal')
-        if (id !== null) {
-          delete this.errors[id]
-          if (!entry.relay) {
-            clearTimeout(entry.relayRetry)
-            this.local.delete(id)
-          }
-        }
+        entry.terminalError = ''
+        if (id !== null && !entry.relayError) delete this.errors[id]
       }
       this.local.delete(null)
       this.emit()
