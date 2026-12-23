@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-22
+
+### Fixed
+
+- **Profile pictures and media load in Open WebUI.** Tether now uses your sign-in to load user and model pictures, images, audio, and video that require authentication.
+- **Connect to WebUI behind a gateway.** Tether now recognizes certificate authorities trusted by your operating system and uses your gateway headers when checking whether Tether is enabled. If the gateway accepts the connection but WebUI never responds, Tether retries after 20 seconds.
+- **Restarting Open Terminal preserves WebUI retries.** If WebUI is unavailable when you restart Open Terminal, Tether keeps trying to connect.
+- **File restrictions stay applied.** Automatically saving other Open Terminal settings can no longer undo workspace or network restrictions you just applied. If you leave Settings and return, Tether waits for the save to finish and shows any validation error.
+- **Open Terminal installation on Windows.** Tether now uses the bundled Python interpreter to avoid failures when Windows blocks temporary copies of Python. If installation fails, Settings shows the underlying error instead of a trailing installer hint.
+- **Open Terminal startup with file restrictions on Windows.** Tether now lets Python load its required libraries inside the sandbox and connects to the correct Windows session and container.
+
 ## [0.2.1] - 2026-12-18
 
 ### Fixed
