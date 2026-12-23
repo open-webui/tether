@@ -39,6 +39,12 @@ export function installerFailure(output: string): string {
     .map((line) => line.trim())
     .filter(Boolean)
     .reverse()
+  const policy = lines.find((line) => /\b(?:os error |WinError )(4551|1260)\b/i.test(line))
+  if (policy) {
+    const build = lines.find((line) => /failed to build/i.test(line))
+    const program = lines.find((line) => /failed to run/i.test(line))
+    return [...new Set([build, program, policy].filter(Boolean))].join('\n').slice(-1000)
+  }
   const reason =
     lines.find((line) => /\b(?:os error |WinError )\d+/i.test(line)) ??
     lines.find((line) => /^(?:error:|caused by:|×)/i.test(line)) ??
@@ -174,6 +180,12 @@ export class Runtime {
         }
         await this.downloadPython(status)
         this.signal.throwIfAborted()
+        // On Windows pip builds source distributions with the bundled interpreter.
+        // uv creates temporary python.exe copies that application control can block.
+        if (process.platform === 'win32') {
+          await this.execute(['-I', '-m', 'pip', '--version'])
+          return
+        }
         try {
           await this.execute(['-m', 'uv', '--version'])
         } catch {
@@ -214,18 +226,30 @@ export class Runtime {
       )
       return
     }
+    const target = version ? [name + '==' + version] : [name, '--upgrade']
     await this.runInstaller(
-      [
-        '-m',
-        'uv',
-        'pip',
-        'install',
-        '--system-certs',
-        '--python',
-        this.executable,
-        ...(reinstall ? ['--reinstall', '--no-cache'] : []),
-        ...(version ? [name + '==' + version] : [name, '--upgrade'])
-      ],
+      process.platform === 'win32'
+        ? [
+            '-I',
+            '-m',
+            'pip',
+            '--isolated',
+            '--no-input',
+            'install',
+            ...(reinstall ? ['--force-reinstall', '--no-cache-dir'] : []),
+            ...target
+          ]
+        : [
+            '-m',
+            'uv',
+            'pip',
+            'install',
+            '--system-certs',
+            '--python',
+            this.executable,
+            ...(reinstall ? ['--reinstall', '--no-cache'] : []),
+            ...target
+          ],
       status
     )
   }
@@ -243,7 +267,9 @@ export class Runtime {
     if (!exists) return
     await this.runInstaller(
       this.kind === 'python'
-        ? ['-m', 'uv', 'pip', 'uninstall', '--python', this.executable, name]
+        ? process.platform === 'win32'
+          ? ['-I', '-m', 'pip', '--isolated', 'uninstall', '--yes', name]
+          : ['-m', 'uv', 'pip', 'uninstall', '--python', this.executable, name]
         : [
             this.npm,
             'uninstall',
