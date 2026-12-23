@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-22
+
+### Added
+
+- **Choose where to sign in to Open WebUI.** Set OAuth sign-in to Auto, System browser, or In-app window for each connection. Edit a saved connection to check sign-in providers, the last session renewal, and certificate details.
+- **Connect to MCP servers with OAuth 2.1.** For an HTTPS server, choose OAuth 2.1 and click Connect to sign in through your browser. Tether can register a client automatically and refresh expiring tokens when the server supports it. See the [MCP setup guide](docs/mcp.md).
+- **Start a voice call from Spotlight.** The microphone opens voice mode in Open WebUI without sending your draft or attachments. Spotlight also has a screenshot button.
+- **Navigate WebUI links and shared chats.** Hover over a link to see its destination. Shared chats now have a Back button. Use Cmd+[ and Cmd+] on macOS or Alt+Left and Alt+Right on Windows and Linux to move through your history.
+- **Choose a terminal font.** Enter the name of an installed monospace font in Settings → General.
+- **Share your Linux desktop with agents.** With desktop tools enabled and file restrictions off, turn on Share my desktop to let agents see and control your screen. The default is a virtual desktop.
+- **Copy diagnostics from Settings → About.** The report includes recent connection and startup events without raw terminal output. Set `TETHER_LOG_LEVEL=debug` for more detailed relay logs.
+
+### Changed
+
+- **Choose a Windows installation folder.** The installer now lets you install for one user or all users. See [Windows deployment](README.md#windows-deployment) for silent installation options.
+- **Manage Open Terminal setup.** Settings → Open Terminal shows the Python runtime folder and offers Cancel during installation and updates. Set `TETHER_PYPI_INDEX_URL` to use a trusted HTTPS package mirror.
+
+### Fixed
+
+- **Google Drive sign-in.** The Drive file picker can now receive the sign-in result from Google.
+- **Local MCP commands on Windows.** A configured PATH now takes precedence over the inherited Path even when the capitalization differs.
+- **Graphics recovery on Linux.** A GPU crash no longer forces Tether to use software rendering on every subsequent launch.
+
 ## [0.2.2] - 2026-12-22
 
 ### Fixed

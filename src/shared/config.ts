@@ -21,6 +21,7 @@ export interface GeneralConfig {
   deviceName: string
   theme: 'system' | 'light' | 'dark'
   uiScale: number
+  terminalFont: string
   automaticUpdates: boolean
   startMinimized: boolean
   runInBackground: boolean
@@ -40,6 +41,7 @@ export const defaultGeneralConfig: GeneralConfig = {
   deviceName: '',
   theme: 'system',
   uiScale: 1,
+  terminalFont: '',
   automaticUpdates: true,
   startMinimized: false,
   runInBackground: true,
@@ -70,6 +72,12 @@ export function parseGeneralConfig(value: unknown): GeneralConfig {
   )
     throw new Error('Invalid language')
   if (!['system', 'light', 'dark'].includes(config.theme)) throw new Error('Invalid appearance')
+  if (
+    typeof config.terminalFont !== 'string' ||
+    config.terminalFont.length > 128 ||
+    !/^[\p{L}\p{M}\p{N} ._+'()-]*$/u.test(config.terminalFont)
+  )
+    throw new Error('Enter one terminal font family name.')
   if (!uiScaleOptions.includes(config.uiScale)) throw new Error('Invalid UI scale')
   for (const key of [
     'automaticUpdates',
@@ -107,6 +115,7 @@ export function parseGeneralConfig(value: unknown): GeneralConfig {
     deviceName: config.deviceName.trim(),
     theme: config.theme,
     uiScale: config.uiScale,
+    terminalFont: config.terminalFont.trim(),
     automaticUpdates: config.automaticUpdates,
     startMinimized: config.startMinimized,
     runInBackground: config.runInBackground,
@@ -132,6 +141,8 @@ export interface ConfigPatch extends Partial<GeneralConfig> {
 }
 
 export interface RuntimeState {
+  directory?: string
+  customDirectory?: boolean
   sandbox?: SandboxState
   version: string | null
   ipcSupported?: boolean

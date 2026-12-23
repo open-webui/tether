@@ -12,7 +12,12 @@
   import XmarkIcon from 'iconoir/icons/xmark.svg?raw'
   import type { AppInfo } from '../../shared/api'
   import type { GeneralConfig } from '../../shared/config'
-  import { normalizeURL, type Connection, type ConnectionState } from '../../shared/connections'
+  import {
+    normalizeURL,
+    type Connection,
+    type ConnectionState,
+    type SignInMethod
+  } from '../../shared/connections'
   import { parseConnectionHeaders } from '../../shared/connectionHeaders'
 
   let state = $state<ConnectionState>({
@@ -28,6 +33,7 @@
   let windowVisible = $state(true)
   let settingsOpen = $state(false)
   let settingsTab = $state('general')
+  let terminalFont = $state('')
   let terminalOpen = $state(false)
   let terminalTab = $state<'service' | 'shell'>('service')
   let openTerminalInstalled = $state(false)
@@ -89,6 +95,8 @@
   })
   let name = $state('')
   let url = $state('')
+  let signInMethod = $state<SignInMethod>('auto')
+  let inspect = $state(false)
   let headerRows = $state<{ name: string; value: string }[]>([])
   let advancedOpen = $state(false)
   let error = $state('')
@@ -122,9 +130,17 @@
   }
 
   async function addConnection(installTerminal = false): Promise<void> {
-    state = await window.api.addConnection({ name, url, headers: formHeaders(), installTerminal })
+    state = await window.api.addConnection({
+      name,
+      url,
+      signInMethod,
+      headers: formHeaders(),
+      installTerminal
+    })
     name = ''
     url = ''
+    signInMethod = 'auto'
+    inspect = false
     headerRows = []
   }
 
@@ -138,6 +154,8 @@
   function editConnection(connection: Connection): void {
     void run(async () => {
       const headers = await window.api.getConnectionHeaders(connection.id)
+      inspect = false
+      signInMethod = connection.signInMethod ?? 'auto'
       editing = connection.id
       removing = null
       name = connection.name
@@ -151,6 +169,8 @@
     editing = null
     name = ''
     url = ''
+    signInMethod = 'auto'
+    inspect = false
     headerRows = []
     error = ''
   }
@@ -186,6 +206,7 @@
     }
     const unsubscribeConfig = window.api.onConfigChanged((config) => {
       receivedConfig = true
+      terminalFont = config.terminalFont
       theme = config.theme
       applyTheme()
     })
@@ -205,6 +226,7 @@
         if (!openTerminalInstalled) terminalTab = 'shell'
       }
       if (!receivedConfig) {
+        terminalFont = config.terminalFont
         theme = config.theme
         applyTheme()
       }
@@ -351,7 +373,12 @@
               normalizeURL(url.trim())
               const headers = formHeaders()
               if (editing) {
-                state = await window.api.updateConnection(editing, { name, url, headers })
+                state = await window.api.updateConnection(editing, {
+                  name,
+                  url,
+                  signInMethod,
+                  headers
+                })
                 cancelEdit()
               } else if (state.connections.length === 0 && !openTerminalInstalled)
                 setupDialog.showModal()
@@ -386,8 +413,85 @@
               placeholder={$i18n.t('connections.namePlaceholder')}
             />
           </div>
-          {#if editing && url.trim() !== state.connections.find((connection) => connection.id === editing)?.url}
-            <p class="message">{$i18n.t('connections.addressWarning')}</p>
+          <div class="field">
+            <label for="sign-in-method">{$i18n.t('connections.signInMethod')}</label>
+            <select id="sign-in-method" bind:value={signInMethod} disabled={busy}>
+              <option value="auto">{$i18n.t('common.auto')}</option>
+              <option value="browser">{$i18n.t('connections.browser')}</option>
+              <option value="embedded">{$i18n.t('connections.embedded')}</option>
+            </select>
+          </div>
+          {#if editing}
+            {@const saved = state.connections.find((connection) => connection.id === editing)}
+            {#if url.trim() !== saved?.url}
+              <p class="message">{$i18n.t('connections.addressWarning')}</p>
+            {:else if saved}
+              <button
+                class="text-button mt-3"
+                type="button"
+                aria-expanded={inspect}
+                onclick={() => (inspect = !inspect)}
+              >
+                {$i18n.t('connections.savedDetails')}
+              </button>
+              {#if inspect}
+                <div class="inspection" role="status">
+                  {#await window.api.getConnectionDetails(editing)}
+                    {$i18n.t('common.connecting')}
+                  {:then details}
+                    <p>
+                      {$i18n.t('connections.renewed')} · {details.renewedAt
+                        ? new Date(details.renewedAt).toLocaleString()
+                        : '—'}
+                    </p>
+                    {#if details.config}
+                      {@const config = details.config}
+                      <p>
+                        {$i18n.t('connections.sessions')} · {$i18n.t(
+                          config.sessions ? 'settings.tools.enabled' : 'common.disabled'
+                        )}
+                      </p>
+                      {#each config.providers as provider (provider)}
+                        <p>
+                          OAuth · <bdi>{provider}</bdi> · {$i18n.t(
+                            config.browserProviders.includes(provider)
+                              ? 'connections.browser'
+                              : 'connections.embedded'
+                          )}
+                        </p>
+                      {:else}
+                        <p>OAuth · —</p>
+                      {/each}
+                    {:else}
+                      <p>{details.error}</p>
+                    {/if}
+                    {#if saved.url.startsWith('https:')}
+                      <p>
+                        TLS · {$i18n.t(
+                          saved.trustedCertificate ? 'connections.pinned' : 'connections.roots'
+                        )}
+                      </p>
+                      <p>Chromium · {details.certificate?.verification ?? '—'}</p>
+                      {#each details.certificate?.chain ?? [] as cert (cert.fingerprint)}
+                        <div class="certificate" dir="ltr">
+                          <p>{cert.subject || '—'} → {cert.issuer || '—'}</p>
+                          <p>
+                            {$i18n.t('connections.expires')} · {new Date(
+                              cert.expires
+                            ).toLocaleDateString()}
+                          </p>
+                          <code>SHA-256 · {cert.fingerprint}</code>
+                        </div>
+                      {/each}
+                    {:else}
+                      <p>TLS · {$i18n.t('common.disabled')}</p>
+                    {/if}
+                  {:catch cause}
+                    {String(cause)}
+                  {/await}
+                </div>
+              {/if}
+            {/if}
           {/if}
           <div class="custom-headers">
             <button
@@ -674,8 +778,13 @@
         >
       </nav>
       <div class="terminal-pane">
-        {#if activeTerminalTab === 'shell'}<Terminal target={{ type: 'shell' }} readonly={false} />
+        {#if activeTerminalTab === 'shell'}<Terminal
+            font={terminalFont}
+            target={{ type: 'shell' }}
+            readonly={false}
+          />
         {:else}{#key state.selected}<Terminal
+              font={terminalFont}
               target={{ type: 'service', id: state.selected }}
             />{/key}{/if}
       </div>
@@ -893,6 +1002,26 @@
     margin-inline-start: 4px;
     color: var(--text-placeholder);
   }
+  .inspection {
+    margin-top: 8px;
+    padding: 10px 12px;
+    background: var(--input-background);
+    border-radius: 8px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .certificate {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--input-border);
+  }
+  .certificate code {
+    font-size: 10px;
+  }
+  select,
   input {
     width: 100%;
     height: 28px;
@@ -908,6 +1037,7 @@
   input::placeholder {
     color: var(--text-placeholder);
   }
+  select:focus,
   input:focus {
     border-color: var(--focus);
     outline: none;

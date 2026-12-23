@@ -72,7 +72,6 @@ export interface RuntimeProcess {
 }
 
 export class Runtime {
-  private root = app.getPath('userData')
   readonly directory: string
   readonly executable: string
   private abort = new AbortController()
@@ -82,7 +81,8 @@ export class Runtime {
 
   constructor(
     readonly kind: 'python' | 'node',
-    private output: (data: string) => void = () => {}
+    private output: (data: string) => void = () => {},
+    readonly root = app.getPath('userData')
   ) {
     this.directory = join(this.root, kind)
     this.executable = join(

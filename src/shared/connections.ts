@@ -2,10 +2,33 @@ import type { ServiceStatus } from './terminal'
 import type { GeneralConfig } from './config'
 import type { TetherEvent } from './events'
 
+export type SignInMethod = 'auto' | 'browser' | 'embedded'
+
+export function signInMethod(value: unknown): SignInMethod {
+  if (value === undefined) return 'auto'
+  if (value === 'auto' || value === 'browser' || value === 'embedded') return value
+  throw new Error('Invalid sign-in method')
+}
+
+export interface ConnectionDetails {
+  renewedAt?: number
+  config?: {
+    sessions: boolean
+    providers: string[]
+    browserProviders: string[]
+  }
+  error?: string
+  certificate?: {
+    verification: string
+    chain: { subject: string; issuer: string; expires: number; fingerprint: string }[]
+  }
+}
+
 export interface Connection {
   id: string
   name: string
   url: string
+  signInMethod?: SignInMethod
   trustedCertificate?: string
   // Kept separately from config.json in encrypted storage.
   headers?: Record<string, string>
@@ -14,12 +37,13 @@ export interface Connection {
 export interface ConnectionInput {
   name: string
   url: string
+  signInMethod?: SignInMethod
   headers?: Record<string, string>
 }
 
 export function connectionInfo(connection: Connection): Connection {
-  const { id, name, url, trustedCertificate } = connection
-  return { id, name, url, trustedCertificate }
+  const { id, name, url, trustedCertificate, signInMethod } = connection
+  return { id, name, url, trustedCertificate, signInMethod }
 }
 
 export interface ConnectionState {

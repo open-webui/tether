@@ -1,6 +1,7 @@
+import type { McpAuthorization } from './mcp'
 import { app, safeStorage } from 'electron'
 import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import { randomUUID, X509Certificate } from 'node:crypto'
 import { hostname } from 'node:os'
 import { execFile } from 'node:child_process'
@@ -12,7 +13,7 @@ import {
   type GeneralConfig,
   type LocalServerConfig
 } from '../shared/config'
-import { connectionInfo, normalizeURL, type Connection } from '../shared/connections'
+import { connectionInfo, normalizeURL, signInMethod, type Connection } from '../shared/connections'
 import { parseConnectionHeaders } from '../shared/connectionHeaders'
 import { parseProviderConnection, type ProviderConnection } from '../shared/providerConnections'
 import {
@@ -29,6 +30,7 @@ export interface Credential {
   sessionId?: string
   refreshToken?: string
   refreshRequestId?: string
+  renewedAt?: number
   refreshExpiresAt?: number
   embedded?: boolean
 }
@@ -42,6 +44,7 @@ export class Store {
   connections: Connection[] = []
   selected: string | null = null
   general: GeneralConfig = { ...defaultGeneralConfig }
+  runtimeRoot?: string
   localServer: LocalServerConfig = {
     sandbox: { enabled: false, workspacePath: '', networkAccess: false },
     enabled: false,
@@ -54,7 +57,7 @@ export class Store {
   // Keys for providerConnections, by id. Stored only in the encrypted connection-keys.enc.
   connectionKeys: Record<string, string> = {}
   toolConnections: ToolConnection[] = []
-  toolSecrets: Record<string, ToolSecrets> = {}
+  toolSecrets: Record<string, ToolSecrets & { authorization?: McpAuthorization }> = {}
   credentials: Record<string, Credential> = {}
   persistentCredentials = false
   private queue: Promise<void> = Promise.resolve()
@@ -94,6 +97,13 @@ export class Store {
     try {
       const config = JSON.parse(await readFile(join(this.directory, 'config.json'), 'utf8'))
       this.general = parseGeneralConfig(config)
+      if (
+        typeof config.runtimeRoot === 'string' &&
+        isAbsolute(config.runtimeRoot) &&
+        /^Tether-runtime-[a-z0-9]{6}$/i.test(basename(config.runtimeRoot))
+      ) {
+        this.runtimeRoot = config.runtimeRoot
+      }
       if (config.localServer) this.localServer = parseLocalServerConfig(config.localServer)
       if (!Array.isArray(config.connections)) throw new Error('Invalid connection configuration')
       this.connections = config.connections.map((value: Connection) => {
@@ -105,7 +115,13 @@ export class Store {
           if (typeof trustedCertificate !== 'string') throw new Error('Invalid saved certificate')
           new X509Certificate(trustedCertificate)
         }
-        return { id: value.id, name: value.name, url: normalizeURL(value.url), trustedCertificate }
+        return {
+          id: value.id,
+          name: value.name,
+          url: normalizeURL(value.url),
+          trustedCertificate,
+          signInMethod: signInMethod(value.signInMethod)
+        }
       })
       if (new Set(this.connections.map((c) => c.id)).size !== this.connections.length) {
         throw new Error('Duplicate connection identifiers')
@@ -179,7 +195,17 @@ export class Store {
       const decrypted = await safeStorage.decryptStringAsync(encrypted)
       const values = JSON.parse(decrypted.result)
       for (const server of this.toolConnections) {
-        if (values[server.id]) this.toolSecrets[server.id] = parseToolSecrets(values[server.id])
+        const saved = values[server.id]
+        if (!saved) continue
+        this.toolSecrets[server.id] = parseToolSecrets(saved)
+        if (
+          server.type === 'mcp' &&
+          server.transport === 'streamable-http' &&
+          server.oauth &&
+          saved.authorization?.url === server.url
+        ) {
+          this.toolSecrets[server.id].authorization = saved.authorization
+        }
       }
       if (decrypted.shouldReEncrypt) await this.saveToolSecrets()
     } catch (error) {
@@ -218,6 +244,7 @@ export class Store {
       ...this.general,
       connections: this.connections.map(connectionInfo),
       selected: this.selected,
+      runtimeRoot: this.runtimeRoot,
       localServer: this.localServer,
       providerConnections: this.providerConnections,
       toolConnections: this.toolConnections

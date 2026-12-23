@@ -261,6 +261,24 @@
       >
     </div>
   </div>
+  <div class="setting-row">
+    <div>
+      <label class="setting-label" for="terminal-font"
+        >{$i18n.t('settings.general.terminalFont')}</label
+      >
+      <p class="setting-description">{$i18n.t('settings.general.terminalFontDesc')}</p>
+    </div>
+    <input
+      id="terminal-font"
+      class="setting-input device-name"
+      value={config.terminalFont}
+      placeholder="JetBrainsMono Nerd Font"
+      maxlength="128"
+      spellcheck="false"
+      disabled={!loaded || busy}
+      onchange={(event) => save({ terminalFont: event.currentTarget.value })}
+    />
+  </div>
   {#if platform !== 'linux'}
     <div class="setting-row">
       <div>

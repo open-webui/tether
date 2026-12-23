@@ -27,6 +27,8 @@
   let url = $state('')
   let key = $state('')
   let clearKey = $state(false)
+  let oauth = $state(false)
+  let clientId = $state('')
   let enabled = $state(false)
 
   onMount(() => {
@@ -59,6 +61,8 @@
     env = ''
     key = ''
     clearKey = false
+    oauth = !!(item?.type === 'mcp' && item.transport === 'streamable-http' && item.oauth)
+    clientId = ''
     error = ''
     editing = true
   }
@@ -105,7 +109,11 @@
                 type: 'mcp',
                 transport: 'streamable-http',
                 url,
-                ...(key || clearKey ? { key: clearKey ? '' : key } : {})
+                ...(oauth
+                  ? { oauth, oauthClientId: clientId }
+                  : key || clearKey
+                    ? { key: clearKey ? '' : key }
+                    : {})
               })
       })
     )
@@ -268,27 +276,51 @@
               spellcheck="false"
             /></label
           >
-          <label
-            >{$i18n.t('settings.connections.key')}<input
-              bind:value={key}
-              type="password"
-              disabled={busy || clearKey}
-              autocomplete="off"
-            /></label
-          >
-          <p class="description">{$i18n.t('settings.tools.keyHelp')}</p>
-          {#if id && connections.find((item) => item.id === id)?.hasKey}
+          {#if type === 'mcp'}
             <div class="flex items-center justify-between text-xs">
-              <span>{$i18n.t('settings.tools.clearKey')}</span>
+              <span>OAuth 2.1</span>
               <Switch
-                checked={clearKey}
+                label="OAuth 2.1"
+                checked={oauth}
                 disabled={busy}
-                label={$i18n.t('settings.tools.clearKey')}
                 onchange={(value) => {
-                  clearKey = value
+                  oauth = value
                 }}
               />
             </div>
+          {/if}
+          {#if type === 'mcp' && oauth}
+            <label
+              >OAuth Client ID<input
+                bind:value={clientId}
+                maxlength="1024"
+                disabled={busy}
+                placeholder={$i18n.t('settings.mcp.dynamicRegistration')}
+              /></label
+            >
+          {:else}
+            <label
+              >{$i18n.t('settings.connections.key')}<input
+                bind:value={key}
+                type="password"
+                disabled={busy || clearKey}
+                autocomplete="off"
+              /></label
+            >
+            <p class="description">{$i18n.t('settings.tools.keyHelp')}</p>
+            {#if id && connections.find((item) => item.id === id)?.hasKey}
+              <div class="flex items-center justify-between text-xs">
+                <span>{$i18n.t('settings.tools.clearKey')}</span>
+                <Switch
+                  checked={clearKey}
+                  disabled={busy}
+                  label={$i18n.t('settings.tools.clearKey')}
+                  onchange={(value) => {
+                    clearKey = value
+                  }}
+                />
+              </div>
+            {/if}
           {/if}
         {/if}
         <div class="flex items-center justify-between">
@@ -306,7 +338,13 @@
           <button type="button" class="action" disabled={busy} onclick={close}
             >{$i18n.t('common.cancel')}</button
           >
-          <button type="submit" class="action" disabled={busy}>{$i18n.t('common.save')}</button>
+          <button type="submit" class="action" disabled={busy}
+            >{$i18n.t(
+              type === 'mcp' && transport === 'streamable-http' && oauth
+                ? 'common.connect'
+                : 'common.save'
+            )}</button
+          >
         </div>
         {#if id && type === 'mcp'}<p class="description">{$i18n.t('settings.mcp.restart')}</p>{/if}
         {#if error}<p role="alert" class="description break-words select-text">{error}</p>{/if}

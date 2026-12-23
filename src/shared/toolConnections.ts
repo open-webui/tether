@@ -7,7 +7,7 @@ import {
 
 type McpTransport =
   | { transport: 'stdio'; command: string; args: string[]; cwd?: string }
-  | { transport: 'streamable-http'; url: string }
+  | { transport: 'streamable-http'; url: string; oauth?: boolean }
 
 type ToolEndpoint = { type: 'openapi' | 'terminal'; url: string } | ({ type: 'mcp' } & McpTransport)
 export type ToolConnection = ConnectionSettings & ToolEndpoint
@@ -16,7 +16,9 @@ export interface ToolSecrets {
   key?: string
   env?: Record<string, string>
 }
-export type ToolConnectionInput = Omit<ConnectionSettings, 'id'> & ToolEndpoint & ToolSecrets
+export type ToolConnectionInput = Omit<ConnectionSettings, 'id'> &
+  ToolEndpoint &
+  ToolSecrets & { oauthClientId?: string }
 
 export function parseToolConnection(value: unknown): ToolConnection {
   const base = parseConnectionSettings(value)
@@ -51,7 +53,10 @@ export function parseToolConnection(value: unknown): ToolConnection {
     }
   }
   if (transport !== 'streamable-http') throw new Error('Choose an MCP transport.')
-  return { ...base, type, transport, url: normalizeServiceURL(url, true) }
+  const oauth = (value as { oauth?: unknown }).oauth === true
+  const endpoint = normalizeServiceURL(url, true)
+  if (oauth && !endpoint.startsWith('https://')) throw new Error('MCP OAuth requires HTTPS.')
+  return { ...base, type, transport, url: endpoint, ...(oauth ? { oauth } : {}) }
 }
 
 // Omitted fields keep saved secrets; empty values clear them.

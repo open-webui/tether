@@ -266,6 +266,20 @@
     }
   }
 
+  async function changeRuntimeDirectory(reset: boolean): Promise<void> {
+    transportSaving = true
+    error = ''
+    try {
+      await saving
+      await window.api.setRuntimeDirectory(reset)
+      runtime = await window.api.getRuntimeState()
+    } catch (cause) {
+      error = String(cause).replace(/^Error: /, '')
+    } finally {
+      transportSaving = false
+    }
+  }
+
   async function cancelInstall(): Promise<void> {
     try {
       await window.api.cancelInstall()
@@ -359,6 +373,26 @@
             : $i18n.t('common.install')}</button
     >
   </div>
+  {#if runtime.directory}
+    <div
+      class="mb-2 min-w-0 text-[11px] leading-[16px] text-[oklch(0.51_0_0)] dark:text-[oklch(0.77_0_0)]"
+    >
+      <div class="flex items-center gap-3">
+        <span class="flex-1">{$i18n.t('settings.terminal.runtimeDirectory')}</span>
+        {#if !enabled}
+          {#if runtime.customDirectory}
+            <button class="env-action" disabled={busy} onclick={() => changeRuntimeDirectory(true)}
+              >{$i18n.t('common.reset')}</button
+            >
+          {/if}
+          <button class="env-action" disabled={busy} onclick={() => changeRuntimeDirectory(false)}
+            >{$i18n.t('common.browse')}</button
+          >
+        {/if}
+      </div>
+      <code dir="ltr" class="block break-all select-all">{runtime.directory}</code>
+    </div>
+  {/if}
   {#if runtime.status}<p
       class="text-[11px] leading-[16px] text-[oklch(0.51_0_0)] dark:text-[oklch(0.77_0_0)] mt-0.5 mt-2! break-words select-text"
       role="status"

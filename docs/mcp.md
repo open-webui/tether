@@ -44,8 +44,17 @@ Key: optional bearer token
 The URL is reached from the Tether computer. Use the exact MCP endpoint, including
 any required trailing slash. Tether forwards MCP HTTP requests and streaming
 responses through the existing relay. Alternate paths, query strings and redirects
-are rejected. The older separate SSE transport and OAuth setup are not supported
-by this editor.
+are rejected. The older separate SSE transport is unsupported.
+
+For an HTTPS server that requires OAuth, turn on **OAuth 2.1**. Enter a registered
+public client ID or leave the field blank for dynamic registration. Click **Connect**
+and approve the request in your browser. Static clients must allow loopback callbacks
+at `http://127.0.0.1:<port>/callback` with an ephemeral port and PKCE (S256).
+Tether discovers the authorization server and stores the resulting credentials
+with the tool secrets. It refreshes expiring tokens before requests when the
+provider supplies an expiry and refresh token. To sign in again, edit the tool
+and choose **Connect**. Disabling the tool keeps its credentials. Removing the
+tool clears them locally.
 
 ## Saved settings
 

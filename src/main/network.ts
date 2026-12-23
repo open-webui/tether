@@ -4,13 +4,62 @@ import { createHash, randomUUID, X509Certificate } from 'node:crypto'
 import { join } from 'node:path'
 import tls, { type ConnectionOptions } from 'node:tls'
 import { addAbortSignal, Readable } from 'node:stream'
-import { normalizeURL, validateConnectionURL, type Connection } from '../shared/connections'
+import {
+  normalizeURL,
+  validateConnectionURL,
+  type Connection,
+  type ConnectionDetails
+} from '../shared/connections'
 import { accessHeaders, configureAccessHeaders, isAccessLogin, signInToAccess } from './access'
 
 export function certificateError(host: string): Error {
   return new Error(
     `Could not verify the certificate for ${host}. Check its hostname and expiry. For a private CA, ask your administrator to install its trusted root, then restart Tether.`
   )
+}
+
+// Inspect the presented chain even when trust fails. This isolated probe always
+// rejects the handshake after Chromium verifies it, before sending HTTP data.
+export async function inspectCertificate(
+  connection: Connection
+): Promise<ConnectionDetails['certificate']> {
+  const url = new URL(connection.url)
+  if (url.protocol !== 'https:') return
+  const profile = session.fromPartition('inspect-' + randomUUID(), { cache: false })
+  let result: ConnectionDetails['certificate']
+  profile.setCertificateVerifyProc((request, callback) => {
+    try {
+      if (request.hostname !== url.hostname.replace(/^\[|\]$/g, '')) return
+      const chain: NonNullable<ConnectionDetails['certificate']>['chain'] = []
+      for (let cert = request.certificate; cert && chain.length < 16; cert = cert.issuerCert) {
+        const fingerprint = new X509Certificate(cert.data).fingerprint256
+        if (chain.some((item) => item.fingerprint === fingerprint)) break
+        chain.push({
+          subject: cert.subjectName,
+          issuer: cert.issuerName,
+          expires: cert.validExpiry * 1000,
+          fingerprint
+        })
+      }
+      result = { verification: request.verificationResult, chain }
+    } finally {
+      callback(-2)
+    }
+  })
+  try {
+    await profile
+      .fetch(url.origin, {
+        method: 'HEAD',
+        credentials: 'omit',
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000)
+      })
+      .catch(() => {})
+    return result
+  } finally {
+    profile.setCertificateVerifyProc(null)
+    await profile.closeAllConnections()
+  }
 }
 
 function validCertificate(certificate: X509Certificate, hostname: string): boolean {

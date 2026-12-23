@@ -13,8 +13,10 @@ if (process.platform === 'win32' && app.isPackaged) {
   process.env.MXC_FFI_DIR = join(process.env.MXC_BIN_DIR, process.arch)
 }
 
-export function sandboxForbiddenPaths(): string[] {
-  return [app.getPath('userData'), app.getAppPath(), process.resourcesPath]
+export function sandboxForbiddenPaths(runtimeRoot?: string): string[] {
+  const paths = [app.getPath('userData'), app.getAppPath(), process.resourcesPath]
+  if (runtimeRoot && !paths.includes(runtimeRoot)) paths.push(runtimeRoot)
+  return paths
 }
 
 export async function getSandboxSupport(): Promise<SandboxSupport> {

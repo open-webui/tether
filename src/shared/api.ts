@@ -1,6 +1,6 @@
 import type { ToolConnectionInfo, ToolConnectionInput } from './toolConnections'
 import type { AppConfig, ConfigPatch, RuntimeState } from './config'
-import type { ConnectionInput, ConnectionState } from './connections'
+import type { ConnectionDetails, ConnectionInput, ConnectionState } from './connections'
 import type { TerminalTarget, TerminalOutput } from './terminal'
 import type { UpdateState } from './updater'
 import type { ProviderConnectionInfo, ProviderConnectionInput } from './providerConnections'
@@ -41,6 +41,7 @@ export interface TetherAPI {
   getLaunchAtLogin: () => Promise<boolean>
   setLaunchAtLogin: (enabled: boolean) => Promise<boolean>
   setConfig: (config: ConfigPatch) => Promise<void>
+  setRuntimeDirectory: (reset: boolean) => Promise<void>
   getRuntimeState: () => Promise<RuntimeState>
   installPackage: () => Promise<void>
   cancelInstall: () => Promise<void>
@@ -54,6 +55,7 @@ export interface TetherAPI {
     input: ConnectionInput & { installTerminal?: boolean }
   ) => Promise<ConnectionState>
   updateConnection: (id: string, input: ConnectionInput) => Promise<ConnectionState>
+  getConnectionDetails: (id: string) => Promise<ConnectionDetails>
   getConnectionHeaders: (id: string) => Promise<Record<string, string>>
   selectConnection: (id: string | null) => Promise<void>
   goBack: () => Promise<void>

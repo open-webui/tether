@@ -29,6 +29,8 @@ win:
         - '**/*'
         - '!**/*.{so,dylib}'
 nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
   artifactName: ${name}-${arch}-setup.${ext}
   shortcutName: ${productName}
   uninstallDisplayName: ${productName}

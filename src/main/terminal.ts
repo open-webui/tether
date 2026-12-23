@@ -93,6 +93,15 @@ export class OpenTerminal {
     private output: (id: string | null, data: string) => void = () => {}
   ) {}
 
+  setRuntimeRoot(root?: string): void {
+    this.runtime = new Runtime('python', (data) => this.append(data), root)
+    this.installation = undefined
+    this.state.version = null
+    this.state.ipcSupported = undefined
+    this.state.error = ''
+    this.supportsIPC = false
+  }
+
   async getState(): Promise<RuntimeState> {
     if (!this.state.busy) this.state.version = await this.runtime.getPackageVersion('open-terminal')
     const support = await getSandboxSupport()
@@ -113,6 +122,8 @@ export class OpenTerminal {
     const sandbox = this.state.sandbox
     return {
       ...this.state,
+      directory: this.runtime.directory,
+      customDirectory: this.runtime.root !== app.getPath('userData'),
       ...(sandbox
         ? {
             sandbox: {
@@ -204,8 +215,7 @@ export class OpenTerminal {
     await Promise.all(this.cleanups)
     if (this.cleanupError) throw this.cleanupError
     if (this.closed) throw new Error('Open Terminal is shutting down')
-    this.installation = undefined
-    this.runtime = new Runtime('python', (data) => this.append(data))
+    this.setRuntimeRoot(this.runtime.root)
     try {
       await this.install(() => {}, true)
       return !this.closed
@@ -216,7 +226,7 @@ export class OpenTerminal {
     } finally {
       if (this.cancelling) {
         this.cancelling = undefined
-        if (!this.closed) this.runtime = new Runtime('python', (data) => this.append(data))
+        if (!this.closed) this.setRuntimeRoot(this.runtime.root)
       }
     }
   }
@@ -229,9 +239,8 @@ export class OpenTerminal {
     await Promise.all(this.cleanups)
     if (this.cleanupError) throw this.cleanupError
     if (this.closed) throw new Error('Open Terminal is shutting down')
-    this.installation = undefined
     this.handles.clear()
-    this.runtime = new Runtime('python', (data) => this.append(data))
+    this.setRuntimeRoot(this.runtime.root)
     this.setState({ busy: true, status: t('terminal.uninstalling'), error: '' })
     try {
       await this.runtime.uninstallPackage('open-terminal', (status) => this.setState({ status }))
@@ -434,7 +443,7 @@ export class OpenTerminal {
               networkAccess: config.sandbox.networkAccess,
               runtimePath: this.runtime.directory,
               socketPath: endpoint.socketPath!,
-              forbiddenPaths: sandboxForbiddenPaths(),
+              forbiddenPaths: sandboxForbiddenPaths(this.runtime.root),
               policyRevision: revision,
               signal
             })

@@ -10,11 +10,17 @@ import {
   endpoint,
   requiresDeviceConfirmation,
   type AccessToken,
-  type Connection
+  type Connection,
+  type ConnectionDetails
 } from '../shared/connections'
 import { Store, type Credential } from './store'
-import { certificateError, connectionSession, connectionTLS } from './network'
+import { certificateError, connectionSession, connectionTLS, inspectCertificate } from './network'
 import { accessHeaders, mediaAccess, MediaAccess } from './access'
+
+interface LoginConfig {
+  features?: { auth_sessions?: boolean }
+  oauth?: { providers?: Record<string, unknown> }
+}
 
 interface SessionResponse {
   session_id: string
@@ -140,7 +146,8 @@ export class Sessions {
     response: SessionResponse,
     userId: string,
     version: number,
-    embedded = false
+    embedded = false,
+    renewedAt?: number
   ): Promise<AccessToken> {
     this.unchanged(id, version)
     if (
@@ -159,6 +166,7 @@ export class Sessions {
       expiresAt: response.expires_at,
       refreshToken: response.refresh_token,
       refreshExpiresAt: response.refresh_expires_at,
+      renewedAt,
       embedded
     }
     this.store.credentials[id] = credential
@@ -266,7 +274,7 @@ export class Sessions {
           request_id: current.refreshRequestId
         }
       )
-      return await this.accept(id, response, current.userId, version, current.embedded)
+      return await this.accept(id, response, current.userId, version, current.embedded, Date.now())
     } catch (error) {
       log.warn('[session] Renewal failed', id, failureCode(error))
       if (
@@ -388,6 +396,52 @@ export class Sessions {
     return response.json() as Promise<T>
   }
 
+  // Automatic mode only hands off providers reachable without gateway headers
+  // or cookies. A browser explicitly chosen by the user must authenticate itself.
+  private async browserProviders(connection: Connection, config: LoginConfig): Promise<string[]> {
+    if (!config.features?.auth_sessions || connection.signInMethod === 'embedded') return []
+    const providers = Object.keys(config.oauth?.providers ?? {})
+    if (connection.signInMethod === 'browser' || !providers.length) return providers
+    if (Object.keys(connection.headers ?? {}).length) return []
+    const headers = await accessHeaders(
+      connectionSession(connection),
+      endpoint(connection.url, 'api/config'),
+      connection
+    )
+    if (!headers.Cookie) return providers
+    const anonymous = await this.request<LoginConfig>(
+      connection.id,
+      'api/config',
+      undefined,
+      undefined,
+      'GET',
+      true
+    ).catch(() => null)
+    if (!anonymous?.features?.auth_sessions) return []
+    return providers.filter((provider) => Object.hasOwn(anonymous.oauth?.providers ?? {}, provider))
+  }
+
+  async details(id: string): Promise<ConnectionDetails> {
+    const connection = this.connection(id)
+    const version = this.versions.get(id) ?? 0
+    const details: ConnectionDetails = { renewedAt: this.credential(id)?.renewedAt }
+    const certificate = inspectCertificate(connection).catch(() => undefined)
+    try {
+      const config = await this.request<LoginConfig>(id, 'api/config')
+      this.unchanged(id, version)
+      details.config = {
+        sessions: config.features?.auth_sessions === true,
+        providers: Object.keys(config.oauth?.providers ?? {}),
+        browserProviders: await this.browserProviders(connection, config)
+      }
+    } catch (error) {
+      details.error = error instanceof Error ? error.message : 'Could not reach WebUI.'
+    }
+    details.certificate = await certificate
+    this.unchanged(id, version)
+    return details
+  }
+
   async signInWithBrowser(id: string, provider?: string, parent?: BrowserWindow): Promise<boolean> {
     if (this.browsers.has(id)) throw new Error('Browser sign-in is already open.')
     const version = this.versions.get(id) ?? 0
@@ -395,6 +449,7 @@ export class Sessions {
     const profile = connectionSession(connection)
     const host = new URL(connection.url).host
     log.info('[auth] Sign-in starting', host, provider ? 'OAuth' : 'embedded')
+    if (provider !== undefined && connection.signInMethod === 'embedded') return false
     let embeddedUser: string | undefined
     if (provider === undefined) {
       const cookies = await profile.cookies.get({
@@ -418,42 +473,20 @@ export class Sessions {
       }
       embeddedUser = identity.id
     }
-    const config = await this.request<{
-      features?: { auth_sessions?: boolean }
-      oauth?: { providers?: Record<string, unknown> }
-    }>(id, 'api/config')
+    const config = await this.request<LoginConfig>(id, 'api/config')
     this.unchanged(id, version)
     log.info('[auth] Sign-in server capabilities', host, {
       auth_sessions: config.features?.auth_sessions === true
     })
-    // Keep embedded sign-in working when native sessions are disabled or unsupported.
+    // A legacy server cannot complete a native device grant.
     if (!config.features?.auth_sessions) return false
     if (provider !== undefined) {
       if (!Object.hasOwn(config.oauth?.providers ?? {}, provider))
         throw new Error('This WebUI does not support this sign-in provider.')
-      if (Object.keys(connection.headers ?? {}).length > 0) return false
-      // An affinity cookie alone does not mean a gateway protects the site.
-      // Only use the system browser if the provider is available without it.
-      if (
-        (await accessHeaders(profile, endpoint(connection.url, 'api/config'), connection)).Cookie
-      ) {
-        const anonymous = await this.request<typeof config>(
-          id,
-          'api/config',
-          undefined,
-          undefined,
-          'GET',
-          true
-        ).catch(() => null)
-        this.unchanged(id, version)
-        if (
-          !anonymous?.features?.auth_sessions ||
-          !Object.hasOwn(anonymous.oauth?.providers ?? {}, provider)
-        )
-          return false
-      }
+      const providers = await this.browserProviders(connection, config)
+      this.unchanged(id, version)
+      if (!providers.includes(provider)) return false
     }
-    this.unchanged(id, version)
     if (this.browsers.has(id)) return false
     const verifier = randomBytes(32).toString('base64url')
     const state = randomBytes(32).toString('base64url')

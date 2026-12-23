@@ -58,6 +58,7 @@ function decode(packet: Buffer): { header: Packet; data: Buffer } {
 export interface RelayDestination {
   url: string
   exact?: boolean
+  accessToken?: () => Promise<string>
   // Replaces the requested path, e.g. to add the destination's base path. Must stay on `url`'s origin.
   path?: string
   socketPath?: string
@@ -175,6 +176,7 @@ export class Relay {
       this.socket?.readyState === WebSocket.OPEN
     )
       return
+    log.debug('[relay] Connecting')
     this.connecting = true
     try {
       const access = await this.sessions.refresh(this.connection.id)
@@ -242,6 +244,10 @@ export class Relay {
               this.notifications = control.notifications === true
               clearTimeout(readyTimeout)
               readyAt ??= Date.now()
+              log.debug('[relay] Ready', {
+                streamLimit: this.maxConcurrentStreams,
+                notifications: this.notifications
+              })
               this.status('')
             }
             return
@@ -316,7 +322,9 @@ export class Relay {
     this.status('Local connection unavailable. Reconnecting.')
     clearTimeout(this.retry)
     // Jitter keeps devices from reconnecting in lockstep after a WebUI restart.
-    this.retry = setTimeout(() => void this.connect(), this.delay * (0.5 + Math.random()))
+    const delay = Math.round(this.delay * (0.5 + Math.random()))
+    log.debug('[relay] Scheduling reconnect', { delay })
+    this.retry = setTimeout(() => void this.connect(), delay)
     this.delay = Math.min(30000, this.delay * 2)
   }
 
@@ -402,6 +410,7 @@ export class Relay {
         size: 0
       }
       this.streams.set(header.stream, stream)
+      log.debug('[relay] Open', header.type, { active: this.streams.size })
     }
     if (!stream) return // A cancellation may race buffered replies.
     if (header.sequence !== stream.inputSequence++) {
@@ -538,6 +547,12 @@ export class Relay {
         headers[key] = value
     }
     Object.assign(headers, destination.headers)
+    if (destination.accessToken) {
+      const token = await destination.accessToken()
+      // A tool edit or removal closes its active streams while refresh is pending.
+      if (stream.closed) return
+      headers.Authorization = 'Bearer ' + token
+    }
     if (header.type === 'http-open') {
       const method = String(header.method).toUpperCase()
       if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].includes(method))
@@ -547,6 +562,7 @@ export class Relay {
         { method, headers, socketPath: destination.socketPath, agent: false },
         (response) => {
           void (async () => {
+            log.debug('[relay] Local HTTP response', response.statusCode)
             // MCP redirects could escape the configured endpoint or expose its local URL.
             if (
               destination.exact &&

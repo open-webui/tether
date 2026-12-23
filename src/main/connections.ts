@@ -20,6 +20,7 @@ import {
   connectionInfo,
   endpoint,
   normalizeURL,
+  signInMethod,
   toolOAuthClient,
   type AccessToken,
   type Connection,
@@ -28,7 +29,8 @@ import {
 } from '../shared/connections'
 import { parseConnectionHeaders } from '../shared/connectionHeaders'
 import { homedir, release } from 'node:os'
-import { open } from 'node:fs/promises'
+import { mkdtemp, open, realpath, rmdir } from 'node:fs/promises'
+import { containsPath } from './sandbox/policy'
 import log from 'electron-log'
 import type { TerminalTarget } from '../shared/terminal'
 import { ManagedService } from './process/managedService'
@@ -40,15 +42,14 @@ import { accessCookies, isAccessLogin, signInWindow } from './access'
 import { OpenTerminal, openTerminalDestination, type TerminalHandle } from './terminal'
 import { Relay, type RelayDestination } from './relay'
 import { Store } from './store'
-import { mcpDestination } from './mcp'
+import { authorizeMcp, mcpAccessToken, mcpDestination } from './mcp'
 import { parseConnectionKey } from '../shared/connectionSettings'
 import {
   parseToolConnection,
   parseToolSecrets,
   type ToolConnectionInfo,
   type ToolConnectionInput,
-  type ToolConnection,
-  type ToolSecrets
+  type ToolConnection
 } from '../shared/toolConnections'
 import { stopStdioProcesses } from './process/stdio'
 import type { GeneralConfig, RuntimeState } from '../shared/config'
@@ -232,6 +233,7 @@ export class Connections {
 
   async initialize(): Promise<void> {
     await this.store.load()
+    if (this.store.runtimeRoot) this.terminal.setRuntimeRoot(this.store.runtimeRoot)
     await setLanguage(this.store.general.language || app.getLocale())
     void this.startLocalTerminal()
     this.sessions.start()
@@ -527,6 +529,41 @@ export class Connections {
       }
       clipboard.writeText(JSON.stringify(report, null, 2))
     })
+    ipcMain.handle('runtime:directory', async (event, reset: boolean) => {
+      this.shellSender(event)
+      if (this.updatingRuntime || this.store.localServer.enabled)
+        throw new Error('Uninstall Open Terminal before changing its folder.')
+      this.updatingRuntime = true
+      try {
+        let root: string | undefined
+        if (!reset) {
+          const selection = await dialog.showOpenDialog(this.window!, {
+            properties: ['openDirectory', 'createDirectory']
+          })
+          if (selection.canceled) return
+          this.shellSender(event)
+          const parent = await realpath(selection.filePaths[0])
+          if (parent.startsWith('\\\\')) throw new Error('Choose a local runtime folder.')
+          const workspace = this.store.localServer.sandbox.workspacePath
+          if (workspace && containsPath(await realpath(workspace).catch(() => workspace), parent))
+            throw new Error('Choose a folder outside the sandbox workspace.')
+          // Never extract into or replace a pre-existing Python directory.
+          root = await mkdtemp(join(parent, 'Tether-runtime-'))
+        }
+        const previous = this.store.runtimeRoot
+        this.store.runtimeRoot = root
+        try {
+          await this.store.saveConfig()
+        } catch (error) {
+          this.store.runtimeRoot = previous
+          if (root) await rmdir(root).catch(() => {})
+          throw error
+        }
+        this.terminal.setRuntimeRoot(root)
+      } finally {
+        this.updatingRuntime = false
+      }
+    })
     ipcMain.handle('runtime:state', (event) => {
       this.shellSender(event)
       return this.terminal.getState()
@@ -608,7 +645,24 @@ export class Connections {
           ...input,
           id: id ?? randomUUID().replace(/-/g, '').slice(0, 24)
         })
-        const secrets = parseToolSecrets(input, this.store.toolSecrets[server.id])
+        const previous = this.store.toolSecrets[server.id]
+        const secrets: Store['toolSecrets'][string] = parseToolSecrets(input, previous)
+        if (server.type === 'mcp' && server.transport === 'streamable-http' && server.oauth) {
+          delete secrets.key
+          if (typeof input.oauthClientId === 'string') {
+            const original = this.store.toolConnections
+            secrets.authorization = await authorizeMcp(
+              server.url,
+              input.oauthClientId.trim(),
+              this.window!
+            )
+            this.shellSender(event)
+            if (original !== this.store.toolConnections)
+              throw new Error('Tool settings changed. Try again.')
+          } else if (previous?.authorization?.url === server.url) {
+            secrets.authorization = previous.authorization
+          } else if (server.enabled) throw new Error('Connect this MCP server first.')
+        }
         await this.saveToolConnections(
           id === null
             ? [...this.store.toolConnections, server]
@@ -646,6 +700,7 @@ export class Connections {
           id: randomUUID(),
           name: input.name.trim() || new URL(input.url.trim()).host,
           url: input.url,
+          signInMethod: signInMethod(input.signInMethod),
           headers: parseConnectionHeaders(input.headers)
         })
         this.store.connections.push(connection)
@@ -682,6 +737,7 @@ export class Connections {
       const updated = await validateConnection({
         ...connection,
         url,
+        signInMethod: signInMethod(input.signInMethod ?? connection.signInMethod),
         headers: parseConnectionHeaders(
           input.headers === undefined && url === connection.url ? connection.headers : input.headers
         ),
@@ -706,6 +762,7 @@ export class Connections {
       }
       connection.name = input.name.trim() || new URL(url).host
       connection.url = url
+      connection.signInMethod = updated.signInMethod
       connection.trustedCertificate = updated.trustedCertificate
       connection.headers = updated.headers
       try {
@@ -720,6 +777,10 @@ export class Connections {
       this.layout()
       this.emit()
       return this.state()
+    })
+    ipcMain.handle('connections:details', (event, id: string) => {
+      this.shellSender(event)
+      return this.sessions.details(id)
     })
     ipcMain.handle('connections:headers', (event, id: string) => {
       this.shellSender(event)
@@ -1417,7 +1478,7 @@ export class Connections {
   private async saveToolConnections(
     servers: ToolConnection[],
     id: string,
-    secrets?: ToolSecrets
+    secrets?: Store['toolSecrets'][string]
   ): Promise<void> {
     if (
       servers.filter((server) => server.enabled).length + this.enabledProviderConnections().length >
@@ -1493,7 +1554,19 @@ export class Connections {
         : (this.store.toolSecrets[id]?.key ?? '')
     if (connection.type === 'mcp') {
       if (connection.transport !== 'streamable-http') throw new Error('Invalid MCP transport')
-      return mcpDestination(connection.url, key, path, websocket)
+      const destination = mcpDestination(
+        connection.url,
+        connection.oauth ? '' : key,
+        path,
+        websocket
+      )
+      if (connection.oauth) {
+        destination.accessToken = () =>
+          mcpAccessToken(connection.url, this.store.toolSecrets[id]?.authorization, () =>
+            this.store.saveToolSecrets()
+          )
+      }
+      return destination
     }
     const base = new URL(connection.url)
     const target = base.pathname.replace(/\/+$/, '') + path

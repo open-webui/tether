@@ -4,6 +4,7 @@
   import { onMount, tick } from 'svelte'
   import ArrowUp from 'iconoir/icons/arrow-up.svg?raw'
   import Xmark from 'iconoir/icons/xmark.svg?raw'
+  import Microphone from 'iconoir/icons/microphone.svg?raw'
   import Camera from 'iconoir/icons/camera.svg?raw'
   import type { Connection } from '../../../shared/connections'
   import {
@@ -58,11 +59,16 @@
     error = ''
   }
 
-  async function submit(): Promise<void> {
+  async function submit(voice = false): Promise<void> {
     if (busy || capturing || !validDestination || !destination) return
     busy = true
     error = ''
     try {
+      if (voice) {
+        // Voice mode opens in WebUI. Keep any Spotlight text and attachments private.
+        await api.sendEvent({ ...destination }, { type: 'voice' })
+        return
+      }
       const payload = { query: query.trim(), files: files.map((file) => ({ ...file })) }
       validateQuery(payload)
       await api.sendEvent({ ...destination }, { type: 'query', data: payload })
@@ -336,20 +342,32 @@
       <button
         aria-label={$i18n.t('common.send')}
         disabled={busy || capturing || !validDestination || (!query.trim() && !files.length)}
-        onclick={submit}
+        onclick={() => submit()}
         class="size-[30px] shrink-0 rounded-full bg-gray-900 p-[7px] text-white dark:bg-white dark:text-gray-900 [&>svg]:size-full [&>svg]:stroke-[2.5]"
         >{@html ArrowUp}</button
       >
     </div>
     {#if !preview}
-      <button
-        class="mt-[12px] flex items-center gap-[6px] text-[11px] text-gray-500"
-        disabled={busy || capturing}
-        onclick={() => capture(true)}
+      <div
+        class="mt-[12px] flex flex-wrap items-center gap-[16px] text-[11px] text-gray-500 dark:text-gray-400"
       >
-        <span class="size-[12px] [&>svg]:size-full" aria-hidden="true">{@html Camera}</span
-        >{$i18n.t(screenPicker ? 'spotlight.chooseScreen' : 'spotlight.captureRegion')}</button
-      >
+        <button
+          class="flex items-center gap-[6px]"
+          disabled={busy || capturing}
+          onclick={() => capture(true)}
+        >
+          <span class="size-[12px] [&>svg]:size-full" aria-hidden="true">{@html Camera}</span
+          >{$i18n.t(screenPicker ? 'spotlight.chooseScreen' : 'spotlight.captureRegion')}</button
+        >
+        <button
+          class="flex items-center gap-[6px] disabled:opacity-50"
+          disabled={busy || capturing || !validDestination}
+          onclick={() => submit(true)}
+        >
+          <span class="size-[12px] [&>svg]:size-full" aria-hidden="true">{@html Microphone}</span>
+          {$i18n.t('spotlight.startVoiceCall')}
+        </button>
+      </div>
     {:else}
       <p class="mt-[12px] text-[11px] text-gray-500">{$i18n.t('spotlight.screenSelection')}</p>
     {/if}

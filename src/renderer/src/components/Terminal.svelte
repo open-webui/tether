@@ -10,7 +10,20 @@
 
   import type { TerminalTarget } from '../../../shared/terminal'
 
-  let { target, readonly = true }: { target: TerminalTarget; readonly?: boolean } = $props()
+  let {
+    target,
+    readonly = true,
+    font
+  }: { target: TerminalTarget; readonly?: boolean; font: string } = $props()
+  const fallback = "'SF Mono', 'Fira Code', 'Cascadia Code', Menlo, Monaco, monospace"
+  const fontFamily = $derived(font ? `"${font}", ${fallback}` : fallback)
+  let fitTerminal: () => void
+  $effect(() => {
+    const family = fontFamily
+    if (!terminal || terminal.options.fontFamily === family) return
+    terminal.options.fontFamily = family
+    fitTerminal()
+  })
   let container: HTMLDivElement
   let terminal: Terminal | undefined
   let copied = $state(false)
@@ -48,7 +61,7 @@
       cursorStyle: 'bar',
       cursorInactiveStyle: 'none',
       fontSize: 11,
-      fontFamily: "'SF Mono', 'Fira Code', 'Cascadia Code', Menlo, Monaco, monospace",
+      fontFamily,
       lineHeight: 1,
       scrollback: 10000,
       convertEol: readonly,
@@ -59,7 +72,7 @@
     term.loadAddon(fit)
     term.open(container)
     let attachment: number | undefined
-    const fitTerminal = (): void => {
+    fitTerminal = (): void => {
       if (!container.clientWidth || !container.clientHeight) return
       fit.fit()
       if (attachment !== undefined) window.api.resizeTerminal(attachment, term.cols, term.rows)

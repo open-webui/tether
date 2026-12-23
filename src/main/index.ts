@@ -50,6 +50,7 @@ import { cancelWindowHide, hideWindow } from './windowVisibility'
 // Keep Electron's storage and encryption identity stable across display-name changes.
 app.setName('Tether')
 const connections = new Connections((theme) => saveConfig({ theme }, false))
+log.transports.file.level = process.env.TETHER_LOG_LEVEL === 'debug' ? 'debug' : 'info'
 if (app.isPackaged) log.transports.console.level = false
 log.initialize()
 log.errorHandler.startCatching()
@@ -255,7 +256,7 @@ function saveConfig(value: unknown, syncTheme = true): Promise<void> {
         throw new Error(support.reason || 'Sandboxing is unavailable on this device.')
       localServer.sandbox.workspacePath = await validateWorkspace(
         localServer.sandbox.workspacePath,
-        sandboxForbiddenPaths(),
+        sandboxForbiddenPaths(store.runtimeRoot),
         AbortSignal.timeout(30000)
       )
     }
