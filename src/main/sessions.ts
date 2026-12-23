@@ -12,7 +12,7 @@ import {
 } from '../shared/connections'
 import { Store, type Credential } from './store'
 import { connectionSession, connectionTLS } from './network'
-import { accessHeaders } from './access'
+import { accessHeaders, mediaAccess, MediaAccess } from './access'
 
 interface SessionResponse {
   session_id: string
@@ -156,6 +156,13 @@ export class Sessions {
     return access
   }
 
+  // Use the same native transport and gateway headers as the device exchange and
+  // websocket. A browser fetch can apply browser session policy or cached config.
+  async relayEnabled(id: string, token: string): Promise<boolean> {
+    const config = await this.request<{ features?: { tether?: boolean } }>(id, 'api/config', token)
+    return config.features?.tether === true
+  }
+
   async signedIn(id: string, token: string): Promise<AccessToken> {
     if (typeof token !== 'string' || !token || token.length > 16384)
       throw new Error('Invalid token')
@@ -278,7 +285,11 @@ export class Sessions {
       'mfa/enroll/confirm',
       'sessions/refresh/browser'
     ])
+    const media = new MediaAccess(guest, connection.url, () => this.credential(connection.id))
+    mediaAccess.set(profile, media)
+    profile.webRequest.onErrorOccurred(({ id }) => media.finish(id))
     profile.webRequest.onCompleted((details) => {
+      media.finish(details.id)
       if (
         guest.isDestroyed() ||
         details.webContentsId !== guest.id ||
@@ -308,7 +319,12 @@ export class Sessions {
           this.failed(connection.id, String(error))
       })
     })
-    guest.once('destroyed', () => profile.webRequest.onCompleted(null))
+    guest.once('destroyed', () => {
+      if (mediaAccess.get(profile) !== media) return
+      mediaAccess.delete(profile)
+      profile.webRequest.onErrorOccurred(null)
+      profile.webRequest.onCompleted(null)
+    })
   }
 
   // The connection profile supplies HttpOnly cookies only for identity and approval.

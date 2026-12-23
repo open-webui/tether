@@ -1,6 +1,8 @@
 <script module lang="ts">
   // Reopening Settings must wait for Apply even if the previous panel unmounted.
   let saving: Promise<void> = Promise.resolve()
+  // Validation can finish after the user has switched settings tabs.
+  let applyError = $state('')
 </script>
 
 <script lang="ts">
@@ -158,6 +160,7 @@
   }
 
   async function chooseWorkspace(): Promise<void> {
+    applyError = ''
     sandboxError = ''
     try {
       const directory = await window.api.selectDirectory()
@@ -169,6 +172,7 @@
 
   async function restart(): Promise<void> {
     const applySandbox = sandboxDirty
+    applyError = ''
     restarting = true
     error = ''
     sandboxError = ''
@@ -187,7 +191,8 @@
       runtime = await window.api.getRuntimeState()
     } catch (cause) {
       const message = String(cause).replace(/^Error: /, '')
-      if (applySandbox || savedSandbox.enabled) sandboxError = message
+      if (applySandbox) applyError = message
+      else if (savedSandbox.enabled) sandboxError = message
       else error = message
     } finally {
       restarting = false
@@ -251,7 +256,10 @@
       runtime = await window.api.getRuntimeState()
       enabled = (await window.api.getConfig()).localServer.enabled
     } catch (cause) {
-      error = String(cause).replace(/^Error: /, '')
+      error = String(cause).replace(
+        /^Error: (?:Error invoking remote method 'runtime:install': Error: )?/,
+        ''
+      )
     } finally {
       installing = false
     }
@@ -340,6 +348,18 @@
           : $i18n.t('common.install')}</button
     >
   </div>
+  {#if runtime.status}<p
+      class="text-[11px] leading-[16px] text-[oklch(0.51_0_0)] dark:text-[oklch(0.77_0_0)] mt-0.5 mt-2! break-words select-text"
+      role="status"
+    >
+      {runtime.status}
+    </p>{/if}
+  {#if error || runtime.error}<p
+      class="mt-2 text-[11px] leading-[16px] text-red-600 dark:text-red-400 whitespace-pre-wrap break-words select-text"
+      role="alert"
+    >
+      {error || runtime.error}
+    </p>{/if}
   <div
     class="flex min-w-0 items-center justify-between gap-[16px] py-[7px] max-sm:gap-[12px] [&>:first-child]:min-w-0 [&>:last-child]:shrink-0 max-sm:[&>:last-child:not([role=switch])]:max-w-[65%]"
   >
@@ -408,17 +428,18 @@
         label={$i18n.t('settings.sandbox.enable')}
         disabled={busy || (!savedSandbox.enabled && runtime.sandbox?.support.supported === false)}
         onchange={(value) => {
+          applyError = ''
           sandboxEnabled = value
           sandboxError = ''
         }}
       />
     </div>
-    {#if sandboxError || (savedSandbox.enabled && runtime.sandbox?.error)}
+    {#if applyError || sandboxError || (savedSandbox.enabled && runtime.sandbox?.error)}
       <p
         class="mt-2 text-[11px] leading-[16px] text-red-600 dark:text-red-400 whitespace-pre-wrap break-words select-text"
         role="alert"
       >
-        {sandboxError || runtime.sandbox?.error}
+        {applyError || sandboxError || runtime.sandbox?.error}
       </p>
     {/if}
     {#if sandboxEnabled || savedSandbox.enabled}
@@ -431,6 +452,10 @@
           class="env-input"
           dir="ltr"
           bind:value={workspacePath}
+          oninput={() => {
+            applyError = ''
+            sandboxError = ''
+          }}
           disabled={busy}
           spellcheck="false"
           autocapitalize="off"
@@ -475,12 +500,13 @@
     {#if sandboxDirty}
       <p class="setting-description mt-2">{$i18n.t('settings.sandbox.restartNotice')}</p>
       <button
-        class="env-action mt-2"
+        class="mt-2 rounded-lg bg-[#171717] px-3 py-1.5 text-xs font-medium text-white hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-[#171717]"
         disabled={busy || missingWorkspace}
+        aria-busy={restarting}
         use:tooltip={restartTooltip}
         onclick={restart}
       >
-        {$i18n.t('settings.sandbox.apply')}
+        {restarting ? $i18n.t('common.restarting') : $i18n.t('settings.sandbox.apply')}
       </button>
     {/if}
   </section>
@@ -831,18 +857,6 @@
       </button>
     </div>
   {/if}
-  {#if runtime.status}<p
-      class="text-[11px] leading-[16px] text-[oklch(0.51_0_0)] dark:text-[oklch(0.77_0_0)] mt-0.5 mt-2! break-words select-text"
-      role="status"
-    >
-      {runtime.status}
-    </p>{/if}
-  {#if error || runtime.error}<p
-      class="mt-2 text-[11px] leading-[16px] text-red-600 dark:text-red-400 whitespace-pre-wrap break-words select-text"
-      role="alert"
-    >
-      {error || runtime.error}
-    </p>{/if}
 </div>
 
 <style>

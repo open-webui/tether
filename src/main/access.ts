@@ -1,6 +1,81 @@
 import { BrowserWindow, type Session, type WebContents } from 'electron'
 import { belongsToConnection, toolOAuthClient, type Connection } from '../shared/connections'
 import { connectionHeaders } from '../shared/connectionHeaders'
+import type { Credential } from './store'
+
+type MediaRequest = Pick<
+  Electron.OnBeforeSendHeadersListenerDetails,
+  'id' | 'resourceType' | 'webContents' | 'frame' | 'initiatorOrigin' | 'method' | 'url'
+>
+
+// Each connection has its own Chromium session. Only the registered WebUI
+// guest can authenticate media, never a provider or tool popup in that session.
+export class MediaAccess {
+  private readonly requests = new Set<number>()
+
+  constructor(
+    private readonly guest: WebContents,
+    private readonly connectionURL: string,
+    private readonly credential: () => Credential | undefined
+  ) {}
+
+  finish(id: number): void {
+    this.requests.delete(id)
+  }
+
+  apply(request: MediaRequest, headers: Record<string, string>): void {
+    const { id, resourceType, webContents, frame, method, initiatorOrigin } = request
+    // Chromium keeps the request ID across redirects. Strip our header even
+    // after sign-out or token rotation, without retaining the token itself.
+    if (this.requests.delete(id)) {
+      for (const name of Object.keys(headers)) {
+        if (name.toLowerCase() === 'authorization') delete headers[name]
+      }
+      return
+    }
+    if (
+      (resourceType !== 'image' && resourceType !== 'media') ||
+      method !== 'GET' ||
+      webContents !== this.guest ||
+      this.guest.isDestroyed() ||
+      !frame ||
+      frame !== this.guest.mainFrame ||
+      Object.keys(headers).some((name) => name.toLowerCase() === 'authorization')
+    )
+      return
+
+    if (!URL.canParse(request.url) || !URL.canParse(frame.url)) return
+    const page = new URL(frame.url)
+    const target = new URL(request.url)
+    const root = new URL(this.connectionURL)
+    const base = root.pathname.replace(/\/+$/, '')
+    const prefix = base + '/api/v1/'
+    if (
+      initiatorOrigin !== root.origin ||
+      page.origin !== root.origin ||
+      (page.pathname !== base && !page.pathname.startsWith(base + '/')) ||
+      target.origin !== root.origin ||
+      target.username ||
+      target.password ||
+      !target.pathname.startsWith(prefix) ||
+      !/^(?:users\/[\w.-]+\/profile\/image|models\/model\/profile\/image|files\/[\w.-]+\/content)\/?$/.test(
+        target.pathname.slice(prefix.length)
+      )
+    )
+      return
+    const access = this.credential()
+    if (
+      !access?.token ||
+      access.embedded ||
+      (access.expiresAt !== null && access.expiresAt <= Date.now() / 1000)
+    )
+      return
+    headers.Authorization = 'Bearer ' + access.token
+    this.requests.add(id)
+  }
+}
+
+export const mediaAccess = new WeakMap<Session, MediaAccess>()
 
 // Electron keeps only one onBeforeSendHeaders listener per session. Handle the
 // sign-in window here so custom gateway headers keep their usual scope.
@@ -10,13 +85,17 @@ export function configureAccessHeaders(profile: Session, connection: Connection)
   const scoped = { ...connection, headers: { ...connection.headers } }
   const names = new Set(Object.keys(scoped.headers))
   const filter: Electron.WebRequestFilter = { urls: ['<all_urls>'] }
-  if (!names.size) filter.types = ['mainFrame']
+  if (!names.size) filter.types = ['mainFrame', 'image', 'media']
   profile.webRequest.onBeforeSendHeaders(filter, (details, callback) => {
     const auth =
       details.resourceType === 'mainFrame' && details.webContents
         ? authorizations.get(details.webContents)
         : undefined
-    if (!names.size && !auth) return callback({})
+    const media =
+      details.resourceType === 'image' || details.resourceType === 'media'
+        ? mediaAccess.get(profile)
+        : undefined
+    if (!names.size && !auth && !media) return callback({})
     // Redirects can carry custom headers forward, so strip them before reapplying the scope.
     const headers = Object.fromEntries(
       Object.entries(details.requestHeaders).filter(
@@ -25,6 +104,7 @@ export function configureAccessHeaders(profile: Session, connection: Connection)
           !(auth && name.toLowerCase() === 'authorization' && value === auth.bearer)
       )
     )
+    media?.apply(details, headers)
     if (auth && details.method === 'GET' && details.url === auth.url) {
       headers.Authorization = auth.bearer
       auth.url = '' // Only the first request, even if a provider navigates back here.

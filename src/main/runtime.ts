@@ -32,6 +32,20 @@ const nodeChecksums: Record<string, string> = {
   'win-x64': 'ca1bff5d8ead13c9f2ea404a176db46bd430704d5b5113734049fa365e7799e2'
 }
 
+// pip and uv often finish with a hint or help link after the useful error.
+export function installerFailure(output: string): string {
+  const lines = output
+    .split(/[\r\n]+/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .reverse()
+  const reason =
+    lines.find((line) => /\b(?:os error |WinError )\d+/i.test(line)) ??
+    lines.find((line) => /^(?:error:|caused by:|×)/i.test(line)) ??
+    lines[0]
+  return reason?.slice(-1000) || 'Package installation failed. See application logs.'
+}
+
 function describeDownloadError(error: unknown, seen = new Set<unknown>()): string {
   if (!(error instanceof Error)) return String(error)
   if (seen.has(error)) return ''
@@ -117,6 +131,7 @@ export class Runtime {
 
   execute(args: string[], env = this.environment()): Promise<{ stdout: string; stderr: string }> {
     this.signal.throwIfAborted()
+    log.info('[runtime] verify', JSON.stringify([this.executable, ...args]))
     return execute(this.executable, args, {
       env,
       windowsHide: true,
@@ -275,6 +290,7 @@ export class Runtime {
         archive,
         nodeChecksums[target]
       )
+      log.info('[runtime] extract', archive)
       if (process.platform === 'win32') await extractZip(archive, { dir: staging })
       else await extract({ cwd: staging, file: archive, strict: true })
       this.signal.throwIfAborted()
@@ -292,6 +308,7 @@ export class Runtime {
 
   private async download(url: string, archive: string, checksum: string): Promise<void> {
     try {
+      log.info('[runtime] download', url)
       const profile = session.fromPartition('runtime-downloads')
       const proxyRules = ['http', 'https']
         .map((protocol) => {
@@ -362,6 +379,7 @@ export class Runtime {
         pythonChecksums[target]
       )
       await rm(this.directory, { recursive: true, force: true })
+      log.info('[runtime] extract', archive)
       await extract({ cwd: this.root, file: archive, strict: true })
       await this.execute(['--version'])
       await writeFile(join(this.directory, '.complete'), '', { mode: 0o600 })
@@ -373,14 +391,16 @@ export class Runtime {
   private runInstaller(args: string[], status: (message: string) => void): Promise<void> {
     this.signal.throwIfAborted()
     return new Promise((resolve, reject) => {
-      let lastLine = ''
+      log.info('[runtime] package installer', JSON.stringify([this.executable, ...args]))
+      let output = ''
       const handle = this.start(args, {
         cwd: this.directory,
         output: (data) => {
           this.record(data)
+          output = (output + data).slice(-16384)
           const text = data.trim()
           if (text) {
-            lastLine = text.split(/\r?\n/).at(-1)!.slice(-1000)
+            const lastLine = text.split(/\r?\n/).at(-1)!.slice(-1000)
             status(lastLine)
           }
         }
@@ -393,13 +413,13 @@ export class Runtime {
         if (this.signal.aborted) reject(this.signal.reason)
         else if (failure) reject(failure)
         else if (code === 0) resolve()
-        else reject(new Error(lastLine || 'Package installation failed. See application logs.'))
+        else reject(new Error(installerFailure(output)))
       })
     })
   }
 
   private record(data: string): void {
-    log.info('[runtime] ' + data)
+    log.info('[runtime] ' + data.trimEnd())
     this.output(data)
   }
 

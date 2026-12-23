@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { connect } from 'node:net'
 import WebSocket from 'ws'
+import log from 'electron-log'
 import type { Sessions } from './sessions'
 import { endpoint, type Connection } from '../shared/connections'
 import { connectionSession, connectionTLS } from './network'
@@ -195,8 +196,19 @@ export class Relay {
         followRedirects: false
       })
       this.socket = socket
-      socket.on('error', () => {})
-      socket.on('open', () =>
+      let readyAt: number | undefined
+      let readyTimeout: ReturnType<typeof setTimeout> | undefined
+      socket.on('error', (error: NodeJS.ErrnoException) => {
+        // A raw socket error may contain credentials or server-controlled text.
+        if (!this.stopped) log.warn('[relay] WebSocket error', error.code ?? 'unknown')
+      })
+      socket.on('open', () => {
+        // handshakeTimeout only covers the HTTP upgrade. A proxy can still
+        // answer pings forever without delivering WebUI's ready message.
+        readyTimeout = setTimeout(() => {
+          log.warn('[relay] Timed out waiting for WebUI readiness')
+          socket.terminate()
+        }, 20000)
         socket.send(
           JSON.stringify({
             type: 'hello',
@@ -211,7 +223,7 @@ export class Relay {
             connections: this.advertisedConnections()
           })
         )
-      )
+      })
       socket.on('message', (bytes, binary) => {
         try {
           if (!binary) {
@@ -228,7 +240,8 @@ export class Relay {
                   : DEFAULT_CONCURRENT_STREAMS
               this.connected = true
               this.notifications = control.notifications === true
-              this.delay = 1000
+              clearTimeout(readyTimeout)
+              readyAt ??= Date.now()
               this.status('')
             }
             return
@@ -253,10 +266,15 @@ export class Relay {
         alive = false
         if (socket.readyState === WebSocket.OPEN) socket.ping()
       }, 20000)
-      socket.on('close', () => {
+      socket.on('close', (code) => {
+        clearTimeout(readyTimeout)
         clearInterval(this.heartbeat)
         for (const id of [...this.streams.keys()]) this.closeStream(id)
-        if (!this.stopped) this.schedule()
+        if (this.stopped) return
+        if (readyAt === undefined) log.warn('[relay] Closed before ready', code)
+        // Briefly accepted connections can still be in a reconnect loop.
+        if (readyAt !== undefined && Date.now() - readyAt >= 30000) this.delay = 1000
+        this.schedule()
       })
     } catch {
       if (!this.stopped) this.schedule()

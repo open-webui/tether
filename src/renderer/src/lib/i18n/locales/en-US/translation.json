@@ -253,7 +253,7 @@
   "settings.sandbox.details": "Shared by all connections. Files here can be changed or deleted.",
   "settings.sandbox.networkAccess": "Network access",
   "settings.sandbox.networkAccessDesc": "Allow agents to connect to the internet.",
-  "settings.sandbox.restartNotice": "Restarts all Open Terminal sessions.",
+  "settings.sandbox.restartNotice": "Changes are pending until you apply them. Applying restarts all Open Terminal sessions.",
   "settings.sandbox.existingProcesses": "Background commands may retain access until they exit.",
   "settings.sandbox.apply": "Apply and restart",
   "settings.sandbox.active": "Sandbox active",

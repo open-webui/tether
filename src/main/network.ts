@@ -1,7 +1,7 @@
 import { app, dialog, net, session, type Session } from 'electron'
 import { createHash, randomUUID, X509Certificate } from 'node:crypto'
 import { join } from 'node:path'
-import { checkServerIdentity, type ConnectionOptions } from 'node:tls'
+import tls, { type ConnectionOptions } from 'node:tls'
 import { addAbortSignal, Readable } from 'node:stream'
 import { normalizeURL, validateConnectionURL, type Connection } from '../shared/connections'
 import { accessHeaders, configureAccessHeaders, isAccessLogin, signInToAccess } from './access'
@@ -10,7 +10,7 @@ function validCertificate(certificate: X509Certificate, hostname: string): boole
   return (
     Date.parse(certificate.validFrom) <= Date.now() &&
     Date.now() <= Date.parse(certificate.validTo) &&
-    !checkServerIdentity(hostname, certificate.toLegacyObject())
+    !tls.checkServerIdentity(hostname, certificate.toLegacyObject())
   )
 }
 
@@ -65,14 +65,27 @@ export function connectionSession(connection: Connection): Session {
   return profile
 }
 
+// Chromium already honors locally installed roots. Add them to the native
+// WebUI transports only, leaving local services and explicit leaf pins alone.
+let webuiRoots: ConnectionOptions | undefined
+function webuiTrust(): ConnectionOptions {
+  if (!webuiRoots) {
+    const roots = new Set(tls.getCACertificates('default'))
+    const original = roots.size
+    for (const certificate of tls.getCACertificates('system')) roots.add(certificate)
+    webuiRoots = roots.size === original ? {} : { ca: [...roots] }
+  }
+  return webuiRoots
+}
+
 export function connectionTLS(connection: Connection): ConnectionOptions {
-  if (!connection.trustedCertificate) return {}
+  if (!connection.trustedCertificate) return webuiTrust()
   const trusted = new X509Certificate(connection.trustedCertificate).fingerprint256
   return {
     ca: connection.trustedCertificate,
     allowPartialTrustChain: true,
     checkServerIdentity: (hostname, certificate) =>
-      checkServerIdentity(hostname, certificate) ??
+      tls.checkServerIdentity(hostname, certificate) ??
       (certificate.fingerprint256 === trusted
         ? undefined
         : new Error('WebUI certificate changed. Edit the connection to trust it again.'))

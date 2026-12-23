@@ -11,7 +11,7 @@ import { Runtime } from './runtime'
 import type { RelayDestination } from './relay'
 import { ManagedService, waitForReady } from './process/managedService'
 import { spawnPty } from './process/nativePty'
-import { createTerminalEndpoint, readTerminalJSON } from './process/terminalEndpoint'
+import { createTerminalEndpoint, readTerminalJSON, windowsTerminalBootstrap, windowsTerminalPipe } from './process/terminalEndpoint'
 import { getSandboxSupport, sandboxForbiddenPaths, spawnSandboxed } from './sandbox'
 import {
   createSandboxPolicy,
@@ -247,7 +247,7 @@ export class OpenTerminal {
       })
       service.subscribe((event) => {
         if (event.type === 'output') {
-          log.info('[terminal ' + (id ?? 'setup') + '] ' + event.data)
+          log.info('[terminal ' + (id ?? 'setup') + '] ' + event.data.trimEnd())
           this.output(id, event.data)
         } else if (event.type === 'state') {
           if (event.info.pid === null && ['stopped', 'failed'].includes(event.info.status)) {
@@ -433,22 +433,22 @@ export class OpenTerminal {
           sandbox: sandbox?.policy
         }
         this.handles.set(id, handle)
+        const windowsSandbox = sandbox?.policy.backend === 'processcontainer'
+        const args = [
+          ...(sandbox ? ['-I'] : []),
+          ...(windowsSandbox ? ['-c', windowsTerminalBootstrap] : ['-m', 'open_terminal']),
+          'run',
+          '--isolated',
+          ...(endpoint.socketPath ? ['--ipc', endpoint.socketPath] : []),
+          ...(endpoint.port === undefined ? [] : ['--port', String(endpoint.port), '--host', host]),
+          '--cors-allowed-origins',
+          ''
+        ]
+        log.info('[terminal] start', JSON.stringify([this.runtime.executable, ...args]))
         return {
           name: 'Open Terminal',
           file: this.runtime.executable,
-          args: [
-            ...(sandbox ? ['-I'] : []),
-            '-m',
-            'open_terminal',
-            'run',
-            '--isolated',
-            ...(endpoint.socketPath ? ['--ipc', endpoint.socketPath] : []),
-            ...(endpoint.port === undefined
-              ? []
-              : ['--port', String(endpoint.port), '--host', host]),
-            '--cors-allowed-origins',
-            ''
-          ],
+          args,
           cwd: sandbox?.policy.workspacePath || config.homeDirectory || homedir(),
           env: sandbox
             ? sandboxEnvironment(sandbox.policy, this.runtime.executable, config.env ?? {}, key)
@@ -468,6 +468,11 @@ export class OpenTerminal {
           ready: (signal) =>
             waitForReady(
               async (signal) => {
+                if (windowsSandbox && handle.socketPath === endpoint.socketPath) {
+                  const pipe = windowsTerminalPipe(endpoint.socketPath!, service.logs)
+                  if (!pipe) throw new SandboxError('Waiting for the sandbox IPC namespace.')
+                  handle.socketPath = pipe
+                }
                 await readTerminalJSON(handle, '/files/cwd', key, signal)
                 const discovery = (await readTerminalJSON(handle, '/api/config', key, signal)) as {
                   features?: Record<string, boolean>

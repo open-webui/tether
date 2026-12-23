@@ -33,7 +33,7 @@ import { spawnPty } from './process/nativePty'
 import { attachTerminal } from './process/terminalChannel'
 import { confirmationPopup, Sessions } from './sessions'
 import { connectionSession, validateConnection } from './network'
-import { accessCookies, accessHeaders, isAccessLogin, signInWindow } from './access'
+import { accessCookies, isAccessLogin, signInWindow } from './access'
 import { OpenTerminal, openTerminalDestination, type TerminalHandle } from './terminal'
 import { Relay, type RelayDestination } from './relay'
 import { Store } from './store'
@@ -1351,27 +1351,10 @@ export class Connections {
         if (this.local.get(id) === entry) this.local.delete(id)
         return
       }
-      const response = await connectionSession(connection).fetch(
-        endpoint(connection.url, 'api/config'),
-        {
-          headers: {
-            ...(await accessHeaders(
-              connectionSession(connection),
-              endpoint(connection.url, 'api/config'),
-              connection
-            )),
-            Authorization: 'Bearer ' + access.token
-          },
-          credentials: 'omit',
-          redirect: 'error',
-          signal: AbortSignal.timeout(15000)
-        }
-      )
-      if (!response.ok) throw new Error('Could not reach WebUI.')
-      const config = (await response.json()) as { features?: { tether?: boolean } }
       if (this.local.get(id) !== entry || this.stopped) return
-      if (!config.features?.tether)
-        throw new Error('This WebUI does not support Tether yet. Retrying.')
+      const enabled = await this.sessions.relayEnabled(id, access.token)
+      if (this.local.get(id) !== entry || this.stopped) return
+      if (!enabled) throw new Error('Tether is unavailable for this account or server. Retrying.')
       entry.relay = new Relay(
         connection,
         this.sessions,
