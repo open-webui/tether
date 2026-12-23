@@ -61,7 +61,8 @@ import {
 interface LocalConnection {
   relay?: Relay
   handle?: TerminalHandle
-  retry?: ReturnType<typeof setTimeout>
+  relayRetry?: ReturnType<typeof setTimeout>
+  terminalRetry?: ReturnType<typeof setTimeout>
   starting?: boolean
   relayError?: string
   terminalError?: string
@@ -262,7 +263,8 @@ export class Connections {
       }
       const local = this.local.get(id)
       this.local.delete(id)
-      clearTimeout(local?.retry)
+      clearTimeout(local?.relayRetry)
+      clearTimeout(local?.terminalRetry)
       local?.relay?.stop()
       void local?.handle?.stop()
     }
@@ -314,8 +316,8 @@ export class Connections {
     this.updatingRuntime = true
     this.terminalPaused = true
     for (const entry of this.local.values()) {
-      clearTimeout(entry.retry)
-      entry.retry = undefined
+      clearTimeout(entry.terminalRetry)
+      entry.terminalRetry = undefined
       entry.handle = undefined
       entry.relay?.setService('open_terminal')
     }
@@ -336,11 +338,9 @@ export class Connections {
     if (this.updatingRuntime) throw new Error('Open Terminal is already restarting or updating.')
     this.updatingRuntime = true
     let installed = false
-    const entries = [...this.local.values()]
-    for (const entry of entries) {
-      if (!entry.relay && !entry.handle) continue
-      clearTimeout(entry.retry)
-      entry.retry = undefined
+    for (const entry of this.local.values()) {
+      clearTimeout(entry.terminalRetry)
+      entry.terminalRetry = undefined
       entry.handle = undefined
       entry.relay?.setService('open_terminal')
     }
@@ -1107,13 +1107,16 @@ export class Connections {
         localServer: this.store.localServer
       })
       for (const [id, entry] of this.local) {
-        clearTimeout(entry.retry)
-        entry.retry = undefined
+        clearTimeout(entry.terminalRetry)
+        entry.terminalRetry = undefined
         entry.handle = undefined
         entry.relay?.setService('open_terminal')
         if (id !== null) {
           delete this.errors[id]
-          if (!entry.relay) this.local.delete(id)
+          if (!entry.relay) {
+            clearTimeout(entry.relayRetry)
+            this.local.delete(id)
+          }
         }
       }
       this.local.delete(null)
@@ -1387,7 +1390,7 @@ export class Connections {
       if (this.local.get(id) === entry && !this.stopped) {
         entry.relayError = String(error)
         this.localChanged(id, entry)
-        entry.retry = setTimeout(() => {
+        entry.relayRetry = setTimeout(() => {
           if (this.local.get(id) !== entry || this.stopped) return
           this.local.delete(id)
           void this.ensureLocal(id)
@@ -1425,8 +1428,8 @@ export class Connections {
     )
       return
     entry.starting = true
-    clearTimeout(entry.retry)
-    entry.retry = undefined
+    clearTimeout(entry.terminalRetry)
+    entry.terminalRetry = undefined
     try {
       const handle = await this.terminal.start(id, () => {})
       if (
@@ -1458,7 +1461,7 @@ export class Connections {
             : 'Open Terminal stopped. Restarting.'
           this.localChanged(id, entry)
           if (!this.store.localServer.sandbox.enabled)
-            entry.retry = setTimeout(() => void this.startTerminal(id, entry), 5000)
+            entry.terminalRetry = setTimeout(() => void this.startTerminal(id, entry), 5000)
         }
       })
     } catch (error) {
@@ -1466,7 +1469,7 @@ export class Connections {
         entry.terminalError = String(error)
         this.localChanged(id, entry)
         if (!this.store.localServer.sandbox.enabled)
-          entry.retry = setTimeout(() => void this.startTerminal(id, entry), 30000)
+          entry.terminalRetry = setTimeout(() => void this.startTerminal(id, entry), 30000)
       }
     } finally {
       entry.starting = false
@@ -1495,7 +1498,8 @@ export class Connections {
     for (const notification of this.notifications.values()) notification.close()
     this.notifications.clear()
     for (const local of this.local.values()) {
-      clearTimeout(local.retry)
+      clearTimeout(local.relayRetry)
+      clearTimeout(local.terminalRetry)
       local.relay?.stop()
     }
     await Promise.all([this.terminal.stop(), this.localShell.shutdown(), stopStdioProcesses()])
