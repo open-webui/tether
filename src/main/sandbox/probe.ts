@@ -45,6 +45,8 @@ export async function probeSandbox(
       throw new SandboxError('Could not verify network isolation.')
     const script = `
 import errno, os, pathlib, socket
+if os.name == 'nt':
+    import ctypes, ssl
 outside = ${JSON.stringify(deniedFile)}
 allowed = pathlib.Path(${JSON.stringify(allowedFile)})
 allowed.write_text('ok')

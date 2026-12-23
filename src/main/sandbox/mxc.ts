@@ -25,7 +25,17 @@ export async function spawnMxc(launch: ServiceLaunch, policy: SandboxPolicy): Pr
       deniedPaths.push(root)
   }
   const request: ContainerRequest = {
-    containment: { type: 'processcontainer' },
+    containment: {
+      type: 'processcontainer',
+      config: {
+        ui: {
+          isolation: 'container',
+          desktopSystemControl: false,
+          systemSettings: 'none',
+          ime: false
+        }
+      }
+    },
     containerName: 'tether-' + randomUUID(),
     command: [launch.file, ...launch.args].map(quoteWindowsArgument).join(' '),
     workingDirectory: policy.workspacePath,
@@ -41,7 +51,9 @@ export async function spawnMxc(launch: ServiceLaunch, policy: SandboxPolicy): Pr
       egress: { default: policy.networkAccess ? 'allow' : 'deny' },
       ingress: { default: 'deny', hostLoopback: 'deny' }
     },
-    ui: { disable: true, clipboard: 'none', allowInputInjection: false }
+    // Python's ctypes and SSL dependencies initialize Win32k. Isolate the desktop
+    // with BaseContainer instead of blocking those system calls altogether.
+    ui: { disable: false, clipboard: 'none', allowInputInjection: false }
   }
   const support = probe(request)
   if (

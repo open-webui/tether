@@ -27,6 +27,10 @@ export async function getSandboxSupport(): Promise<SandboxSupport> {
       return { supported: false, reason: 'Workspace sandboxing is not available on Linux.' }
     }
     if (process.platform === 'win32') {
+      if (app.isPackaged) {
+        const executor = join(process.resourcesPath, 'mxc', process.arch, 'wxc-exec.exe')
+        await access(executor, constants.X_OK)
+      }
       const { probe } = await import('@microsoft/mxc-sdk/v1')
       const support = probe()
       const supported =

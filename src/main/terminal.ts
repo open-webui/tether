@@ -11,7 +11,12 @@ import { Runtime } from './runtime'
 import type { RelayDestination } from './relay'
 import { ManagedService, waitForReady } from './process/managedService'
 import { spawnPty } from './process/nativePty'
-import { createTerminalEndpoint, readTerminalJSON, windowsTerminalBootstrap, windowsTerminalPipe } from './process/terminalEndpoint'
+import {
+  createTerminalEndpoint,
+  readTerminalJSON,
+  windowsTerminalBootstrap,
+  windowsTerminalPipe
+} from './process/terminalEndpoint'
 import { getSandboxSupport, sandboxForbiddenPaths, spawnSandboxed } from './sandbox'
 import {
   createSandboxPolicy,

@@ -87,4 +87,12 @@ counter implicit application-package access. See Microsoft's
 Keep the startup checks when updating the SDK or OS support.
 Windows sandbox endpoints use the `LOCAL` named-pipe namespace because ordinary
 names have a [reported ProcessContainer namespace mismatch](https://github.com/microsoft/mxc/issues/1706).
+The isolated Python process obtains its own AppContainer namespace from Windows
+before starting Open Terminal. Tether uses that session and container SID to
+address the pipe from the host. It never scans other containers for matching names.
 Host-to-container IPC must pass the startup readiness check before any service is exposed.
+
+The Windows runtime needs Win32k for Python's ctypes and SSL libraries. Tether
+allows those system calls and uses BaseContainer desktop isolation with clipboard,
+input injection and desktop system control disabled. The startup probe imports
+both libraries and verifies file and network restrictions before launching Open Terminal.

@@ -95,3 +95,38 @@ export function readTerminalJSON(
     req.end()
   })
 }
+
+// MXC exposes the host executor's PID. Query the actual container token inside
+// isolated Python before Open Terminal starts, using the per-launch pipe as a tag.
+export const windowsTerminalBootstrap = String.raw`
+import ctypes as c, runpy, sys
+kernel = c.WinDLL('kernel32', use_last_error=True)
+path = c.create_unicode_buffer(512)
+session = c.c_ulong()
+if not kernel.GetAppContainerNamedObjectPath(None, None, len(path), path, c.byref(c.c_ulong())):
+    raise c.WinError(c.get_last_error())
+if not kernel.ProcessIdToSessionId(kernel.GetCurrentProcessId(), c.byref(session)):
+    raise c.WinError(c.get_last_error())
+sid = path.value.rstrip('\\').split('\\')[-1]
+pipe = sys.argv[sys.argv.index('--ipc') + 1].split('\\')[-1]
+print(f'TETHER_IPC:{pipe}:{session.value}:{sid}:END', flush=True)
+runpy.run_module('open_terminal', run_name='__main__', alter_sys=True)
+`
+
+// Never enumerate host pipes or send credentials to the unqualified LOCAL name.
+export function windowsTerminalPipe(local: string, output: string): string | undefined {
+  const prefix = '\\\\.\\pipe\\LOCAL\\'
+  if (!local.startsWith(prefix)) return
+  const leaf = local.slice(prefix.length)
+  if (!/^tether-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(leaf)) return
+  const marker = 'TETHER_IPC:' + leaf + ':'
+  const start = output.indexOf(marker)
+  if (start < 0) return
+  const match = /^(\d{1,10}):(S-1-15-2(?:-\d{1,10}){7}):END/.exec(
+    output.slice(start + marker.length)
+  )
+  if (!match) return
+  return (
+    '\\\\.\\pipe\\Sessions\\' + match[1] + '\\AppContainerNamedObjects\\' + match[2] + '\\' + leaf
+  )
+}
