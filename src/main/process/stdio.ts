@@ -1,4 +1,5 @@
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import log from 'electron-log'
 import { once } from 'node:events'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
@@ -32,7 +33,7 @@ export class StdioProcess {
       Object.entries(process.env).filter(
         ([name, value]) =>
           value !== undefined &&
-          /^(HOME|USERPROFILE|USER|LOGNAME|PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|LANG|LC_ALL)$/i.test(
+          /^(HOME|USERPROFILE|USER|LOGNAME|PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|SYSTEMDRIVE|HOMEDRIVE|HOMEPATH|TEMP|TMP|TMPDIR|LANG|LC_ALL)$/i.test(
             name
           )
       )
@@ -44,9 +45,18 @@ export class StdioProcess {
         '/opt/homebrew/bin',
         '/usr/local/bin'
       ].join(delimiter)
+    // Node drops case variants after sorting on Windows. Normalize before
+    // merging so a configured path always overrides the inherited Path.
+    const entries = [...Object.entries(env), ...Object.entries(launch.env)]
+    const childEnv = Object.fromEntries(
+      process.platform === 'win32'
+        ? entries.map(([name, value]) => [name.toUpperCase(), value])
+        : entries
+    )
+    log.info('[mcp] Starting local stdio server')
     this.child = spawn(launch.command, launch.args, {
       cwd: launch.cwd || homedir(),
-      env: { ...env, ...launch.env },
+      env: childEnv,
       shell: false,
       windowsHide: true,
       detached: process.platform !== 'win32',
@@ -62,12 +72,16 @@ export class StdioProcess {
         if (!this.child.pid) resolve()
       })
     })
-    this.ready = once(this.child, 'spawn').then(() => {})
+    this.ready = once(this.child, 'spawn').then(() => {
+      log.info('[mcp] Started local stdio server', this.child.pid)
+    })
     // Retire descendants even when the parent exits of its own accord.
-    this.child.once('exit', () => {
+    this.child.once('exit', (code, signal) => {
+      if (!this.stopping) log.info('[mcp] Local stdio server exited', this.child.pid, code, signal)
       void this.stop().catch(() => {})
     })
-    this.child.once('error', () => {
+    this.child.once('error', (error: NodeJS.ErrnoException) => {
+      log.warn('[mcp] Local stdio process error', error.code ?? 'unknown')
       void this.stop().catch(() => {})
     })
   }

@@ -1,10 +1,17 @@
 import { app, dialog, net, session, type Session } from 'electron'
+import log from 'electron-log'
 import { createHash, randomUUID, X509Certificate } from 'node:crypto'
 import { join } from 'node:path'
 import tls, { type ConnectionOptions } from 'node:tls'
 import { addAbortSignal, Readable } from 'node:stream'
 import { normalizeURL, validateConnectionURL, type Connection } from '../shared/connections'
 import { accessHeaders, configureAccessHeaders, isAccessLogin, signInToAccess } from './access'
+
+export function certificateError(host: string): Error {
+  return new Error(
+    `Could not verify the certificate for ${host}. Check its hostname and expiry. For a private CA, ask your administrator to install its trusted root, then restart Tether.`
+  )
+}
 
 function validCertificate(certificate: X509Certificate, hostname: string): boolean {
   return (
@@ -128,11 +135,16 @@ export async function validateConnection(connection: Connection): Promise<Connec
       }
       return candidate
     } catch (error) {
+      log.warn(
+        '[connection] Chromium validation failed',
+        new URL(candidate.url).host,
+        rejected?.error ?? (error as NodeJS.ErrnoException)?.code ?? 'unknown'
+      )
       if (!rejected) throw error
       const { certificate, error: verification } = rejected
       const hostname = new URL(candidate.url).hostname.replace(/^\[|\]$/g, '')
       if (attempt || ![0, -202].includes(verification) || !validCertificate(certificate, hostname))
-        throw new Error('WebUI certificate is invalid or changed. Check its hostname and expiry.')
+        throw certificateError(new URL(candidate.url).host)
       const { response } = await dialog.showMessageBox({
         type: 'warning',
         message: candidate.trustedCertificate

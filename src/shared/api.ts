@@ -43,6 +43,8 @@ export interface TetherAPI {
   setConfig: (config: ConfigPatch) => Promise<void>
   getRuntimeState: () => Promise<RuntimeState>
   installPackage: () => Promise<void>
+  cancelInstall: () => Promise<void>
+  copyDiagnostics: () => Promise<void>
   uninstallPackage: () => Promise<void>
   restartTerminal: () => Promise<void>
   copyTerminalCredentials: () => Promise<void>
@@ -54,6 +56,7 @@ export interface TetherAPI {
   updateConnection: (id: string, input: ConnectionInput) => Promise<ConnectionState>
   getConnectionHeaders: (id: string) => Promise<Record<string, string>>
   selectConnection: (id: string | null) => Promise<void>
+  goBack: () => Promise<void>
   reloadConnection: () => Promise<void>
   removeConnection: (id: string) => Promise<void>
   onConnectionState: (callback: (state: ConnectionState) => void) => () => void

@@ -26,6 +26,8 @@ export interface ConnectionState {
   connections: Connection[]
   selected: string | null
   title: string
+  sharedChat?: boolean
+  linkTarget?: string
   terminalStatus: ServiceStatus
   webuiConnected: boolean
   errors: Record<string, string>

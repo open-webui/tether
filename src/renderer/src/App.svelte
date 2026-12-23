@@ -538,6 +538,14 @@
         >{@html SettingsIcon}</span
       >{$i18n.t('settings.title')}</button
     >
+    {#if state.sharedChat && !settingsOpen}
+      <button class="manage-button" onclick={() => run(() => window.api.goBack())}>
+        <span class="inline-flex size-[12px] rotate-90 [&>svg]:size-full" aria-hidden="true"
+          >{@html NavArrowDownIcon}</span
+        >
+        {$i18n.t('settings.back')}
+      </button>
+    {/if}
     <nav aria-label={$i18n.t('connections.select')}>
       {#each state.connections as connection (connection.id)}
         <button
@@ -636,6 +644,9 @@
         aria-hidden="true">{@html NavArrowDownIcon}</span
       >
     </button>
+    {#if state.linkTarget && !settingsOpen}
+      <span dir="ltr" class="link-target">{state.linkTarget}</span>
+    {/if}
   </footer>
   {#if terminalOpen}
     <section
@@ -997,6 +1008,18 @@
     background: var(--bar-background);
     color: var(--bar-muted);
     font-size: 11px;
+  }
+  .link-target {
+    position: absolute;
+    inset: 0;
+    padding: 0 8px;
+    line-height: 24px;
+    background: var(--bar-background);
+    color: var(--bar-foreground);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
   }
   .resize-edge {
     position: absolute;

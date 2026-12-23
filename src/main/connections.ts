@@ -6,6 +6,7 @@ import {
   dialog,
   ipcMain,
   Notification,
+  screen,
   shell,
   WebContentsView,
   type BrowserWindow,
@@ -26,13 +27,15 @@ import {
   type ConnectionState
 } from '../shared/connections'
 import { parseConnectionHeaders } from '../shared/connectionHeaders'
-import { homedir } from 'node:os'
+import { homedir, release } from 'node:os'
+import { open } from 'node:fs/promises'
+import log from 'electron-log'
 import type { TerminalTarget } from '../shared/terminal'
 import { ManagedService } from './process/managedService'
 import { spawnPty } from './process/nativePty'
 import { attachTerminal } from './process/terminalChannel'
 import { confirmationPopup, Sessions } from './sessions'
-import { connectionSession, validateConnection } from './network'
+import { certificateError, connectionSession, validateConnection } from './network'
 import { accessCookies, isAccessLogin, signInWindow } from './access'
 import { OpenTerminal, openTerminalDestination, type TerminalHandle } from './terminal'
 import { Relay, type RelayDestination } from './relay'
@@ -68,12 +71,48 @@ interface LocalConnection {
   terminalError?: string
 }
 
+// Only copy known event names and codes. Raw logs can include terminal output,
+// connection addresses, local paths, credentials and server-supplied messages.
+async function recentDiagnostics(): Promise<string[]> {
+  const file = await open(log.transports.file.getFile().path, 'r')
+  try {
+    const { size } = await file.stat()
+    const buffer = Buffer.alloc(Math.min(size, 65536))
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, size - buffer.length)
+    const events: string[] = []
+    for (const line of buffer.toString('utf8', 0, bytesRead).split(/\r?\n/)) {
+      const match =
+        /^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})\] \[(info|warn|error)\]\s+(.*)/.exec(line)
+      if (!match) continue
+      const [, time, level, message] = match
+      const event =
+        /^(?:\[(?:relay|auth|connection|network|session|runtime|terminal|mcp)\]|GPU process exited|Renderer exited|Tether started|Tether update failed)/.exec(
+          message
+        )?.[0]
+      if (!event && level === 'info') continue
+      const action =
+        /\b(?:WebSocket error|Closed before ready|Timed out waiting for WebUI readiness|download|extract|package installer|verify|Starting|renewal|refresh|certificate|start|Timed out|Server capabilities|Requesting device session|Opening system browser|Browser callback received|Cancelled|Exchanging code|Completed|Failed)\b/i.exec(
+          message
+        )?.[0]
+      const code =
+        /\b(?:ECONNREFUSED|ECONNRESET|ENOENT|EACCES|ENOTFOUND|ETIMEDOUT|CERT_HAS_EXPIRED|UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|(?:os error |WinError )\d{1,5}|[45]\d\d)\b/i.exec(
+          message
+        )?.[0]
+      if (event === '[runtime]' && !action && !code) continue
+      events.push([time, level, event, action, code].filter(Boolean).join(' '))
+    }
+    return events.slice(-25)
+  } finally {
+    await file.close()
+  }
+}
+
 export class Connections {
   readonly store = new Store()
   readonly sessions = new Sessions(
     this.store,
     (id, token) => this.tokenChanged(id, token),
-    (id, message) => this.fail(id, message)
+    (id, message, signIn) => this.fail(id, message, signIn)
   )
   private terminal = new OpenTerminal(
     () => this.store.localServer,
@@ -83,6 +122,7 @@ export class Connections {
   private local = new Map<string | null, LocalConnection>()
   private terminalHeight = 0
   private localShell = new ManagedService(spawnPty, true)
+  private linkTarget = ''
   private settingsOpen = false
   private notificationIds = new Set<string>()
   private notifications = new Map<string, Electron.Notification>()
@@ -220,6 +260,8 @@ export class Connections {
     return {
       connections: this.store.connections.map(connectionInfo),
       selected: this.store.selected,
+      sharedChat: !!selected && this.isSharedChat(selected),
+      linkTarget: this.linkTarget,
       terminalStatus: this.terminal.getStatus(this.store.selected),
       webuiConnected: Boolean(
         local?.relay?.connected && local.handle?.service.info.status === 'started'
@@ -237,9 +279,21 @@ export class Connections {
       this.window.webContents.send('connections:state', this.state())
   }
 
-  private fail(id: string, message: string): void {
+  private fail(id: string, message: string, signIn = false): void {
     this.errors[id] = message
     this.emit()
+    if (
+      signIn &&
+      this.store.selected === id &&
+      !this.settingsOpen &&
+      this.window &&
+      !this.window.isDestroyed()
+    )
+      void dialog.showMessageBox(this.window, {
+        type: 'warning',
+        message: t('dialogs.signInFailed'),
+        detail: message.replace(/^Error: /, '')
+      })
   }
 
   private tokenChanged(id: string, access: AccessToken | null): void {
@@ -334,7 +388,7 @@ export class Connections {
     }
   }
 
-  private async restartTerminal(update = false): Promise<void> {
+  private async restartTerminal(update = false): Promise<boolean> {
     if (this.updatingRuntime) throw new Error('Open Terminal is already restarting or updating.')
     this.updatingRuntime = true
     let installed = false
@@ -346,13 +400,17 @@ export class Connections {
     }
     try {
       if (update) {
-        if (this.stopped) return
-        await this.terminal.installPackage()
+        if (this.stopped) return false
+        if (!(await this.terminal.installPackage())) {
+          this.terminalPaused = true
+          return false
+        }
       } else {
         await this.terminal.restart()
       }
       installed = true
       this.terminalPaused = false
+      return true
     } finally {
       this.updatingRuntime = false
       if (installed && !this.stopped) {
@@ -432,9 +490,42 @@ export class Connections {
     ipcMain.handle('settings:open', (event, open: boolean) => {
       this.shellSender(event)
       if (typeof open !== 'boolean') throw new Error('Invalid settings state')
+      this.linkTarget = ''
       this.settingsOpen = open
       this.layout()
       this.emit()
+    })
+    ipcMain.handle('app:copyDiagnostics', async (event) => {
+      this.shellSender(event)
+      const [runtime, recent] = await Promise.all([
+        this.terminal.getState(),
+        recentDiagnostics().catch(() => ['Log unavailable'])
+      ])
+      const id = this.store.selected
+      const relay = this.local.get(id)?.relay
+      const gpu = app.getGPUFeatureStatus()
+      const display = screen.getDisplayMatching(this.window!.getBounds())
+      const report = {
+        display: { colorSpace: display.colorSpace, bitsPerChannel: display.depthPerComponent },
+        gpu: { compositing: gpu.gpu_compositing, webgl: gpu.webgl },
+        tether: app.getVersion(),
+        os: [process.platform, release(), process.arch].join(' '),
+        electron: process.versions.electron,
+        terminal: runtime.version,
+        terminalStatus: this.terminal.getStatus(id),
+        sandbox: runtime.sandbox?.active ?? false,
+        connections: this.store.connections.length,
+        relayConnected: relay?.connected ?? false,
+        features: id ? (this.sessions.features.get(id) ?? null) : null,
+        notifications: relay?.notifications ?? false,
+        errors: {
+          connections: Object.keys(this.errors).length,
+          terminal: Boolean(runtime.error),
+          sandbox: Boolean(runtime.sandbox?.error)
+        },
+        recent
+      }
+      clipboard.writeText(JSON.stringify(report, null, 2))
     })
     ipcMain.handle('runtime:state', (event) => {
       this.shellSender(event)
@@ -451,6 +542,10 @@ export class Connections {
     ipcMain.handle('runtime:install', (event) => {
       this.shellSender(event)
       return this.confirmInstall()
+    })
+    ipcMain.handle('runtime:cancelInstall', (event) => {
+      this.shellSender(event)
+      return this.terminal.cancelInstall()
     })
     ipcMain.handle('runtime:uninstall', (event) => {
       this.shellSender(event)
@@ -636,6 +731,11 @@ export class Connections {
       this.shellSender(event)
       await this.select(id)
     })
+    ipcMain.handle('connections:back', (event) => {
+      this.shellSender(event)
+      const connection = this.store.connections.find((item) => item.id === this.store.selected)
+      if (connection && !this.settingsOpen) this.navigateHistory(connection, -1)
+    })
     ipcMain.handle('connections:reload', (event) => {
       this.shellSender(event)
       if (this.store.selected) this.views.get(this.store.selected)?.webContents.reload()
@@ -737,6 +837,7 @@ export class Connections {
   private async select(id: string | null, path?: string): Promise<void> {
     if (id !== null && !this.store.connections.some((item) => item.id === id))
       throw new Error('Unknown connection')
+    this.linkTarget = ''
     this.store.selected = id
     await this.store.saveConfig()
     if (id && !this.views.has(id))
@@ -749,6 +850,30 @@ export class Connections {
     if (theme && theme !== this.store.general.theme) await this.themeChanged(theme)
     this.layout()
     this.emit()
+  }
+
+  private isSharedChat(connection: Connection): boolean {
+    const guest = this.views.get(connection.id)?.webContents
+    return (
+      !!guest && !guest.isDestroyed() && guest.getURL().startsWith(endpoint(connection.url, 's/'))
+    )
+  }
+
+  private navigateHistory(connection: Connection, offset: -1 | 1): void {
+    const guest = this.views.get(connection.id)?.webContents
+    if (!guest || guest.isDestroyed() || !belongsToConnection(guest.getURL(), connection.url))
+      return
+    const history = guest.navigationHistory
+    if (history.canGoToOffset(offset)) {
+      const entry = history.getEntryAtIndex(history.getActiveIndex() + offset)
+      if (belongsToConnection(entry.url, connection.url)) {
+        history.goToOffset(offset)
+        return
+      }
+    }
+    // A shared chat can be the first page, or immediately follow an external sign-in.
+    if (offset === -1 && this.isSharedChat(connection))
+      void guest.loadURL(connection.url).catch(() => {})
   }
 
   private createView(connection: Connection, path?: string): void {
@@ -824,6 +949,43 @@ export class Connections {
       { useSystemPicker: true }
     )
     attachContextMenu(view.webContents)
+    view.webContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || input.isComposing || input.shift || input.control) return
+      const mac = process.platform === 'darwin'
+      if (mac ? !input.meta || input.alt : !input.alt || input.meta) return
+      if (input.code === (mac ? 'BracketLeft' : 'ArrowLeft')) this.navigateHistory(connection, -1)
+      else if (input.code === (mac ? 'BracketRight' : 'ArrowRight'))
+        this.navigateHistory(connection, 1)
+      else return
+      event.preventDefault()
+    })
+    view.webContents.on('update-target-url', (_event, address) => {
+      if (this.store.selected !== connection.id || this.settingsOpen) return
+      const url = URL.parse(address)
+      // Show the actual host first even for links containing userinfo.
+      if (url) {
+        url.username = ''
+        url.password = ''
+      }
+      const target =
+        url &&
+        ['http:', 'https:'].includes(url.protocol) &&
+        !belongsToConnection(url.href, connection.url)
+          ? url.href.slice(0, 4096)
+          : ''
+      if (target === this.linkTarget) return
+      this.linkTarget = target
+      this.emit()
+    })
+    const navigated = (): void => {
+      if (this.store.selected !== connection.id) return
+      this.linkTarget = ''
+      this.emit()
+    }
+    view.webContents.on('did-navigate', navigated)
+    view.webContents.on('did-navigate-in-page', (_event, _url, mainFrame) => {
+      if (mainFrame) navigated()
+    })
     view.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (!isMainFrame || isInPlace) return
       this.eventReady.delete(connection.id)
@@ -851,15 +1013,19 @@ export class Connections {
       if (signingIn) return
       signingIn = true
       try {
-        const handled = await this.sessions.signInWithBrowser(connection.id, provider)
+        const handled = await this.sessions.signInWithBrowser(connection.id, provider, this.window)
         if (!handled && this.views.get(connection.id) === view && !view.webContents.isDestroyed()) {
           // Restart in the same session so legacy OAuth state and callback cookies stay together.
+          log.info('[auth] Sign-in using in-app window', new URL(connection.url).host)
           legacySignIn = true
-          await view.webContents.loadURL(address)
+          // did-fail-load already reports navigation errors with the failing host.
+          await view.webContents.loadURL(address).catch(() => {
+            legacySignIn = false
+          })
         }
       } catch (error) {
         legacySignIn = false
-        if (this.views.get(connection.id) === view) this.fail(connection.id, String(error))
+        if (this.views.get(connection.id) === view) this.fail(connection.id, String(error), true)
       } finally {
         signingIn = false
       }
@@ -970,6 +1136,9 @@ export class Connections {
       }
       if (
         confirmationPopup(connection, url) ||
+        // Google Identity Services returns the Drive picker token to the opener.
+        (belongsToConnection(view.webContents.getURL(), connection.url) &&
+          /^https:\/\/accounts\.google\.com\/gsi\/transform(?:[?#]|$)/.test(url)) ||
         (accessSignIn && (url.startsWith('https://') || url === 'about:blank')) ||
         (legacySignIn &&
           disposition === 'new-window' &&
@@ -999,14 +1168,15 @@ export class Connections {
       view.webContents.once('destroyed', close)
       popup.once('closed', () => view.webContents.removeListener('destroyed', close))
     })
-    view.webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
-      if (isMainFrame && code !== -3)
-        this.fail(
-          connection.id,
-          code <= -200 && code > -300
-            ? 'WebUI certificate is invalid or changed. Edit the connection to review it.'
-            : description
-        )
+    view.webContents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
+      if (!isMainFrame || code === -3) return
+      const host = new URL(URL.canParse(url) ? url : connection.url).host
+      log.warn('[connection] Chromium navigation failed', host, code)
+      this.fail(
+        connection.id,
+        code <= -200 && code > -300 ? certificateError(host).message : description,
+        legacySignIn || accessSignIn
+      )
     })
     view.webContents.on('render-process-gone', () =>
       this.fail(connection.id, 'WebUI stopped. Select Reload from the View menu.')
@@ -1061,8 +1231,7 @@ export class Connections {
 
   private async installTerminal(): Promise<void> {
     if (this.stopped || this.updatingRuntime) return
-    await this.restartTerminal(true)
-    if (this.stopped) return
+    if (!(await this.restartTerminal(true)) || this.stopped) return
     if (!this.store.localServer.enabled) {
       this.store.localServer.enabled = true
       try {

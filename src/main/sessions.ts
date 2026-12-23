@@ -1,4 +1,6 @@
-import { BrowserWindow, shell } from 'electron'
+import log from 'electron-log'
+import { t } from './i18n'
+import { BrowserWindow, dialog, shell } from 'electron'
 import { createServer, request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { json } from 'node:stream/consumers'
@@ -11,7 +13,7 @@ import {
   type Connection
 } from '../shared/connections'
 import { Store, type Credential } from './store'
-import { connectionSession, connectionTLS } from './network'
+import { certificateError, connectionSession, connectionTLS } from './network'
 import { accessHeaders, mediaAccess, MediaAccess } from './access'
 
 interface SessionResponse {
@@ -39,7 +41,14 @@ class RequestError extends Error {
   }
 }
 
+function failureCode(error: unknown): string | number {
+  if (error instanceof RequestError) return error.status
+  const code = (error as NodeJS.ErrnoException)?.code
+  return typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? code : 'unknown'
+}
+
 export class Sessions {
+  readonly features = new Map<string, { tether: boolean; auth_sessions: boolean }>()
   private pending = new Map<string, Promise<AccessToken | null>>()
   private versions = new Map<string, number>()
   private browsers = new Map<string, () => void>()
@@ -48,7 +57,7 @@ export class Sessions {
   constructor(
     private store: Store,
     private changed: (id: string, access: AccessToken | null) => void,
-    private failed: (id: string, message: string) => void
+    private failed: (id: string, message: string, signIn?: boolean) => void
   ) {}
 
   private connection(id: string): Connection {
@@ -62,7 +71,8 @@ export class Sessions {
     path: string,
     token?: string,
     body?: unknown,
-    method?: string
+    method?: string,
+    omitCookies = false
   ): Promise<T> {
     const connection = this.connection(id)
     // Chromium adds browser Fetch Metadata even to Session.fetch with cookies
@@ -70,6 +80,7 @@ export class Sessions {
     const url = new URL(endpoint(connection.url, path))
     const send = url.protocol === 'https:' ? httpsRequest : httpRequest
     const headers = await accessHeaders(connectionSession(connection), url.href, connection)
+    if (omitCookies) delete headers.Cookie
     const data = body === undefined ? undefined : JSON.stringify(body)
     return new Promise<T>((resolve, reject) => {
       const request = send(
@@ -105,6 +116,17 @@ export class Sessions {
       )
       request.on('error', reject)
       request.end(data)
+    }).catch((error) => {
+      // The last segment of a revocation path is a session identifier.
+      const route = method === 'DELETE' ? 'api/v1/auths/sessions/:id' : path
+      const code = failureCode(error)
+      log.warn('[connection] Node request failed', url.host, route, code)
+      if (
+        typeof code === 'string' &&
+        /CERT|ISSUER|SELF_SIGNED|UNABLE_TO_VERIFY_LEAF_SIGNATURE/.test(code)
+      )
+        throw certificateError(url.host)
+      throw error
     })
   }
 
@@ -159,8 +181,15 @@ export class Sessions {
   // Use the same native transport and gateway headers as the device exchange and
   // websocket. A browser fetch can apply browser session policy or cached config.
   async relayEnabled(id: string, token: string): Promise<boolean> {
-    const config = await this.request<{ features?: { tether?: boolean } }>(id, 'api/config', token)
-    return config.features?.tether === true
+    const config = await this.request<{ features?: { tether?: boolean; auth_sessions?: boolean } }>(
+      id,
+      'api/config',
+      token
+    )
+    const tether = config.features?.tether === true
+    if (this.credential(id)?.token === token)
+      this.features.set(id, { tether, auth_sessions: config.features?.auth_sessions === true })
+    return tether
   }
 
   async signedIn(id: string, token: string): Promise<AccessToken> {
@@ -239,6 +268,7 @@ export class Sessions {
       )
       return await this.accept(id, response, current.userId, version, current.embedded)
     } catch (error) {
+      log.warn('[session] Renewal failed', id, failureCode(error))
       if (
         error instanceof RequestError &&
         [401, 403].includes(error.status) &&
@@ -256,6 +286,7 @@ export class Sessions {
     this.versions.set(id, (this.versions.get(id) ?? 0) + 1)
     this.browsers.get(id)?.()
     this.pending.delete(id)
+    this.features.delete(id)
     delete this.store.credentials[id]
     this.changed(id, null)
     await this.store.saveCredentials()
@@ -316,7 +347,7 @@ export class Sessions {
       const version = this.versions.get(connection.id) ?? 0
       void this.signInWithBrowser(connection.id).catch((error) => {
         if (!guest.isDestroyed() && version === (this.versions.get(connection.id) ?? 0))
-          this.failed(connection.id, String(error))
+          this.failed(connection.id, String(error), true)
       })
     })
     guest.once('destroyed', () => {
@@ -331,17 +362,24 @@ export class Sessions {
   // The verifier and all native credentials stay in the main process.
   private async browserRequest<T>(connection: Connection, sessionId?: string): Promise<T> {
     const path = sessionId ? 'sessions/' + encodeURIComponent(sessionId) + '/authorize' : ''
-    const response = await connectionSession(connection).fetch(
-      endpoint(connection.url, 'api/v1/auths/' + path),
-      {
+    const host = new URL(connection.url).host
+    const route = sessionId ? 'api/v1/auths/sessions/:id/authorize' : 'api/v1/auths/'
+    const response = await connectionSession(connection)
+      .fetch(endpoint(connection.url, 'api/v1/auths/' + path), {
         method: sessionId ? 'POST' : 'GET',
         credentials: 'include',
         headers: { Origin: new URL(connection.url).origin },
         redirect: 'error',
         cache: 'no-store',
         signal: AbortSignal.timeout(20000)
-      }
-    )
+      })
+      .catch((error) => {
+        const code = /net::(ERR_[A-Z0-9_]+)/.exec(String(error))?.[1] ?? failureCode(error)
+        log.warn('[connection] Chromium request failed', host, route, code)
+        if (String(code).startsWith('ERR_CERT_')) throw certificateError(host)
+        throw error
+      })
+    if (!response.ok) log.warn('[connection] Chromium request failed', host, route, response.status)
     if (sessionId && response.status === 403) {
       const error = await response.json().catch(() => null)
       if (requiresDeviceConfirmation(error?.detail)) throw new ConfirmationRequired()
@@ -350,11 +388,13 @@ export class Sessions {
     return response.json() as Promise<T>
   }
 
-  async signInWithBrowser(id: string, provider?: string): Promise<boolean> {
+  async signInWithBrowser(id: string, provider?: string, parent?: BrowserWindow): Promise<boolean> {
     if (this.browsers.has(id)) throw new Error('Browser sign-in is already open.')
     const version = this.versions.get(id) ?? 0
     const connection = this.connection(id)
     const profile = connectionSession(connection)
+    const host = new URL(connection.url).host
+    log.info('[auth] Sign-in starting', host, provider ? 'OAuth' : 'embedded')
     let embeddedUser: string | undefined
     if (provider === undefined) {
       const cookies = await profile.cookies.get({
@@ -383,16 +423,35 @@ export class Sessions {
       oauth?: { providers?: Record<string, unknown> }
     }>(id, 'api/config')
     this.unchanged(id, version)
+    log.info('[auth] Sign-in server capabilities', host, {
+      auth_sessions: config.features?.auth_sessions === true
+    })
     // Keep embedded sign-in working when native sessions are disabled or unsupported.
     if (!config.features?.auth_sessions) return false
     if (provider !== undefined) {
       if (!Object.hasOwn(config.oauth?.providers ?? {}, provider))
         throw new Error('This WebUI does not support this sign-in provider.')
+      if (Object.keys(connection.headers ?? {}).length > 0) return false
+      // An affinity cookie alone does not mean a gateway protects the site.
+      // Only use the system browser if the provider is available without it.
       if (
-        Object.keys(connection.headers ?? {}).length > 0 ||
         (await accessHeaders(profile, endpoint(connection.url, 'api/config'), connection)).Cookie
-      )
-        return false
+      ) {
+        const anonymous = await this.request<typeof config>(
+          id,
+          'api/config',
+          undefined,
+          undefined,
+          'GET',
+          true
+        ).catch(() => null)
+        this.unchanged(id, version)
+        if (
+          !anonymous?.features?.auth_sessions ||
+          !Object.hasOwn(anonymous.oauth?.providers ?? {}, provider)
+        )
+          return false
+      }
     }
     this.unchanged(id, version)
     if (this.browsers.has(id)) return false
@@ -422,7 +481,10 @@ export class Sessions {
     try {
       const callback = new Promise<string>((resolve, reject) => {
         this.browsers.set(id, () => reject(new Error('Browser sign-in cancelled')))
-        timer = setTimeout(() => reject(new Error('Browser sign-in timed out')), 600000)
+        timer = setTimeout(() => {
+          log.warn('[auth] Sign-in timed out', host)
+          reject(new Error('Browser sign-in timed out'))
+        }, 600000)
         server.on('error', reject)
         let consumed = false
         server.on('request', (request, response) => {
@@ -455,6 +517,7 @@ export class Sessions {
       // Attach a rejection handler before network setup, which can itself fail.
       void callback.catch(() => {})
       this.unchanged(id, version)
+      log.info('[auth] Sign-in requesting device session', host)
       const pending = await this.request<{ session_id: string }>(
         id,
         'api/v1/auths/sessions/requests',
@@ -469,12 +532,45 @@ export class Sessions {
       this.unchanged(id, version)
       let code: string
       if (provider !== undefined) {
-        await shell.openExternal(
+        if (!parent || parent.isDestroyed()) throw new Error('Sign-in window closed.')
+        const address =
           endpoint(connection.url, 'auth/sessions/' + encodeURIComponent(pending.session_id)) +
-            '?provider=' +
-            encodeURIComponent(provider)
-        )
-        code = await callback
+          '?provider=' +
+          encodeURIComponent(provider)
+        const prompt = new AbortController()
+        try {
+          for (;;) {
+            log.info('[auth] Sign-in opening system browser', host, '/auth/sessions/:id')
+            await shell.openExternal(address).catch((error) => {
+              log.warn('[auth] Sign-in browser failed to open', host, failureCode(error))
+              throw new Error(
+                'Could not open your browser. Check your default browser and try again.'
+              )
+            })
+            if (parent.isDestroyed()) throw new Error('Sign-in window closed.')
+            const result = await Promise.race([
+              callback,
+              dialog.showMessageBox(parent, {
+                message: t('dialogs.continueInBrowser'),
+                detail: host,
+                buttons: [t('dialogs.openAgain'), t('common.cancel')],
+                cancelId: 1,
+                signal: prompt.signal
+              })
+            ])
+            if (typeof result === 'string') {
+              log.info('[auth] Sign-in browser callback received', host)
+              code = result
+              break
+            }
+            if (result.response !== 0) {
+              log.info('[auth] Sign-in cancelled', host)
+              return true
+            }
+          }
+        } finally {
+          prompt.abort()
+        }
       } else {
         try {
           const result = await this.browserRequest<{ redirect_uri: string }>(
@@ -526,6 +622,7 @@ export class Sessions {
         }
       }
       this.unchanged(id, version)
+      log.info('[auth] Sign-in exchanging code', host)
       const result = await this.request<SessionResponse>(
         id,
         'api/v1/auths/sessions/exchange',
@@ -544,7 +641,11 @@ export class Sessions {
       if ((existing && existing.userId !== info.id) || (embeddedUser && embeddedUser !== info.id))
         throw new Error('Sign out before changing accounts.')
       await this.accept(id, result, info.id, version, provider === undefined)
+      log.info('[auth] Sign-in completed', host)
       return true
+    } catch (error) {
+      log.warn('[auth] Sign-in failed', host, failureCode(error))
+      throw error
     } finally {
       clearTimeout(timer)
       this.browsers.delete(id)

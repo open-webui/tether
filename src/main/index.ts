@@ -54,23 +54,17 @@ if (app.isPackaged) log.transports.console.level = false
 log.initialize()
 log.errorHandler.startCatching()
 
-// Retry Linux's default graphics after an Electron upgrade, as Desktop does.
-const gpuCrashMarkerPath = join(
-  app.getPath('userData'),
-  process.platform === 'linux'
-    ? `.gpu-sandbox-disabled-${process.versions.electron}`
-    : '.gpu-sandbox-disabled'
-)
+// Let Chromium recover GPU crashes on Linux. A persistent fallback would
+// force CPU rendering on every launch, even after the driver recovers.
+const gpuCrashMarkerPath =
+  process.platform === 'linux' ? undefined : join(app.getPath('userData'), '.gpu-sandbox-disabled')
 const gpuSandboxDisabled =
-  existsSync(gpuCrashMarkerPath) || app.commandLine.hasSwitch('disable-gpu-sandbox')
+  app.commandLine.hasSwitch('disable-gpu-sandbox') ||
+  (gpuCrashMarkerPath && existsSync(gpuCrashMarkerPath))
 
-if (gpuSandboxDisabled) {
+if (gpuCrashMarkerPath && gpuSandboxDisabled) {
   log.info('Applying saved GPU crash workaround')
   app.commandLine.appendSwitch('disable-gpu-sandbox')
-  if (process.platform === 'linux' && !app.commandLine.hasSwitch('use-angle')) {
-    app.commandLine.appendSwitch('use-gl', 'angle')
-    app.commandLine.appendSwitch('use-angle', 'swiftshader')
-  }
 }
 app.disableDomainBlockingFor3DAPIs()
 
@@ -535,6 +529,7 @@ if (!app.requestSingleInstanceLock()) {
     if (details.type !== 'GPU') return
     log.error('GPU process exited:', details)
     if (
+      !gpuCrashMarkerPath ||
       gpuSandboxDisabled ||
       quitting ||
       !['crashed', 'launch-failed', 'abnormal-exit'].includes(details.reason)

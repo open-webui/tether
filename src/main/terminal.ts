@@ -70,6 +70,7 @@ export function openTerminalDestination(
 export class OpenTerminal {
   private closed = false
   private installation?: Promise<void>
+  private cancelling?: Promise<void>
   private supportsIPC = false
   private state: RuntimeState = { version: null, status: '', busy: false, error: '' }
   private runtime = new Runtime('python', (data) => this.append(data))
@@ -141,6 +142,11 @@ export class OpenTerminal {
     const env = Object.fromEntries(
       Object.entries(this.runtime.environment()).filter(([key]) => !/^OPEN_TERMINAL_/i.test(key))
     )
+    // Expose local uv tooling paths only to unsandboxed terminals. Keep index
+    // credentials and package installer overrides out of the agent environment.
+    for (const key of ['UV_CACHE_DIR', 'UV_PYTHON_INSTALL_DIR', 'UV_TOOL_DIR', 'UV_TOOL_BIN_DIR']) {
+      if (process.env[key]) env[key] = process.env[key]
+    }
     // Finder launches do not inherit a shell's PATH; native agent CLIs still need their runtimes.
     env.PATH = [
       env.PATH ?? '',
@@ -183,7 +189,14 @@ export class OpenTerminal {
     return { url: handle.httpUrl, apiKey: handle.key }
   }
 
-  async installPackage(): Promise<void> {
+  async cancelInstall(): Promise<void> {
+    if (!this.state.cancellable || this.closed) return
+    this.setState({ cancellable: false })
+    this.cancelling = this.runtime.stop()
+    await this.cancelling
+  }
+
+  async installPackage(): Promise<boolean> {
     if (this.closed) throw new Error('Open Terminal is shutting down')
     const stopped = this.runtime.stop()
     await Promise.all([stopped, ...[...this.services.values()].map((service) => service.stop())])
@@ -193,7 +206,19 @@ export class OpenTerminal {
     if (this.closed) throw new Error('Open Terminal is shutting down')
     this.installation = undefined
     this.runtime = new Runtime('python', (data) => this.append(data))
-    await this.install(() => {}, true)
+    try {
+      await this.install(() => {}, true)
+      return !this.closed
+    } catch (error) {
+      if (!this.cancelling) throw error
+      await this.cancelling
+      return false
+    } finally {
+      if (this.cancelling) {
+        this.cancelling = undefined
+        if (!this.closed) this.runtime = new Runtime('python', (data) => this.append(data))
+      }
+    }
   }
 
   async uninstallPackage(): Promise<void> {
@@ -291,7 +316,7 @@ export class OpenTerminal {
   private install(status: (message: string) => void, update = false): Promise<void> {
     if (this.closed) return Promise.reject(new Error('Open Terminal is shutting down'))
     if (!this.installation) {
-      this.setState({ busy: true, error: '' })
+      this.setState({ busy: true, cancellable: update, error: '' })
       this.append('Preparing Open Terminal\r\n')
       this.installation = this.installOnce((message) => {
         this.setState({ status: message })
@@ -299,11 +324,12 @@ export class OpenTerminal {
       }, update)
         .catch((error) => {
           this.installation = undefined
+          if (this.cancelling) throw error
           this.setState({ error: String(error).replace(/^Error: /, '') })
           this.append(String(error) + '\r\n')
           throw error
         })
-        .finally(() => this.setState({ busy: false, status: '' }))
+        .finally(() => this.setState({ busy: false, cancellable: false, status: '' }))
     }
     return this.installation
   }
@@ -353,6 +379,8 @@ export class OpenTerminal {
         `Open Terminal ${version} lacks Tether's isolated configuration support. A compatible Open Terminal release is required.`
       )
     }
+    this.runtime.signal.throwIfAborted()
+    if (update) this.setState({ cancellable: false })
     this.supportsIPC = stdout.includes('--ipc')
     await rm(marker, { force: true })
     this.setState({ ipcSupported: this.supportsIPC })

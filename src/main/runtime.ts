@@ -105,15 +105,33 @@ export class Runtime {
     )
   }
 
-  environment(): NodeJS.ProcessEnv {
+  environment(installer = false): NodeJS.ProcessEnv {
     const env = Object.fromEntries(
       Object.entries(process.env).filter(
         ([key]) =>
-          !/^(PYTHON|PIP_|UV_|NPM_CONFIG_|LD_PRELOAD$|LD_AUDIT$|DYLD_|NODE_OPTIONS$|NODE_PATH$|ELECTRON_)/i.test(
+          !/^(TETHER_PYPI_INDEX_URL$|PYTHON|PIP_|UV_|NPM_CONFIG_|LD_PRELOAD$|LD_AUDIT$|DYLD_|NODE_OPTIONS$|NODE_PATH$|ELECTRON_)/i.test(
             key
           )
       )
     )
+    // Keep package-source settings out of the terminal and its child processes.
+    const mirror = process.env.TETHER_PYPI_INDEX_URL
+    if (installer && this.kind === 'python' && mirror) {
+      const index = URL.parse(mirror)
+      if (
+        !index ||
+        index.protocol !== 'https:' ||
+        index.username ||
+        index.password ||
+        index.search ||
+        index.hash
+      )
+        throw new Error(
+          'TETHER_PYPI_INDEX_URL must be an HTTPS index URL without credentials, query or fragment.'
+        )
+      env.PIP_INDEX_URL = index.href
+      env.UV_DEFAULT_INDEX = index.href
+    }
     return {
       ...env,
       PATH: [
@@ -419,8 +437,15 @@ export class Runtime {
     return new Promise((resolve, reject) => {
       log.info('[runtime] package installer', JSON.stringify([this.executable, ...args]))
       let output = ''
-      const handle = this.start(args, {
+      const env = this.environment(args.includes('install'))
+      // Windows pip runs in isolated mode and ignores PIP_INDEX_URL.
+      const command =
+        env.PIP_INDEX_URL && args.includes('--isolated')
+          ? [...args, '--index-url', env.PIP_INDEX_URL]
+          : args
+      const handle = this.start(command, {
         cwd: this.directory,
+        env,
         output: (data) => {
           this.record(data)
           output = (output + data).slice(-16384)

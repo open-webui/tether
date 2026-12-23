@@ -137,6 +137,7 @@ export interface RuntimeState {
   ipcSupported?: boolean
   status: string
   busy: boolean
+  cancellable?: boolean
   error: string
 }
 

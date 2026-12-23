@@ -341,15 +341,17 @@
         >{@html ArrowUp}</button
       >
     </div>
-    {#if screenPicker && !preview}
+    {#if !preview}
       <button
         class="mt-[12px] flex items-center gap-[6px] text-[11px] text-gray-500"
         disabled={busy || capturing}
         onclick={() => capture(true)}
       >
         <span class="size-[12px] [&>svg]:size-full" aria-hidden="true">{@html Camera}</span
-        >{$i18n.t('spotlight.chooseScreen')}</button
+        >{$i18n.t(screenPicker ? 'spotlight.chooseScreen' : 'spotlight.captureRegion')}</button
       >
+    {:else}
+      <p class="mt-[12px] text-[11px] text-gray-500">{$i18n.t('spotlight.screenSelection')}</p>
     {/if}
     {#if !validDestination && destination}<p
         role="alert"

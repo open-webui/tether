@@ -22,6 +22,7 @@
     OPEN_TERMINAL_ENABLE_TERMINAL: ['true', 'false'],
     OPEN_TERMINAL_ENABLE_BROWSER: ['true', 'false'],
     OPEN_TERMINAL_ENABLE_DESKTOP: ['true', 'false'],
+    OPEN_TERMINAL_DESKTOP_MODE: ['virtual', 'host'],
     OPEN_TERMINAL_EXECUTE_TIMEOUT: ['60', '120', '300'],
     OPEN_TERMINAL_MAX_SESSIONS: ['16', '32', '64'],
     OPEN_TERMINAL_FILE_BROWSER_ROOT: ['home', 'filesystem'],
@@ -265,6 +266,14 @@
     }
   }
 
+  async function cancelInstall(): Promise<void> {
+    try {
+      await window.api.cancelInstall()
+    } catch (cause) {
+      error = String(cause).replace(/^Error: /, '')
+    }
+  }
+
   async function uninstall(): Promise<void> {
     uninstalling = true
     error = ''
@@ -339,13 +348,15 @@
     </div>
     <button
       class="inline-flex max-w-full shrink-0 items-center justify-center gap-[6px] whitespace-nowrap border-none bg-transparent p-0 text-[12px] leading-[16px] text-[oklch(0.69_0_0)] transition-colors duration-150 hover:text-[oklch(0.2_0_0)] disabled:cursor-not-allowed disabled:opacity-50 dark:hover:text-white [&>span[aria-hidden]]:size-[12px]"
-      disabled={busy}
-      onclick={install}
-      >{installing || (runtime.busy && !uninstalling)
-        ? $i18n.t('common.installing')
-        : runtime.version && enabled
-          ? $i18n.t('common.update')
-          : $i18n.t('common.install')}</button
+      disabled={busy && !runtime.cancellable}
+      onclick={runtime.cancellable ? cancelInstall : install}
+      >{runtime.cancellable
+        ? $i18n.t('common.cancel')
+        : installing || (runtime.busy && !uninstalling)
+          ? $i18n.t('common.installing')
+          : runtime.version && enabled
+            ? $i18n.t('common.update')
+            : $i18n.t('common.install')}</button
     >
   </div>
   {#if runtime.status}<p
@@ -526,6 +537,20 @@
         />
       </div>
     {/each}
+    {#if platform === 'linux' && !savedSandbox.enabled && envEnabled('OPEN_TERMINAL_ENABLE_DESKTOP')}
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">{$i18n.t('settings.terminal.hostDesktop')}</div>
+          <p class="setting-description">{$i18n.t('settings.terminal.hostDesktopDesc')}</p>
+        </div>
+        <Switch
+          label={$i18n.t('settings.terminal.hostDesktop')}
+          checked={envValue('OPEN_TERMINAL_DESKTOP_MODE', 'virtual').toLowerCase() === 'host'}
+          disabled={busy}
+          onchange={(value) => setEnv('OPEN_TERMINAL_DESKTOP_MODE', value ? 'host' : 'virtual')}
+        />
+      </div>
+    {/if}
     <div class="setting-row">
       <div>
         <label class="setting-label" for="terminal-session-limit"

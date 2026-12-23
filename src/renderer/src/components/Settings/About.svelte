@@ -13,6 +13,15 @@
   let terminalVersion = $state<string | null>(null)
   let update = $state<UpdateState>({ status: 'idle' })
   let error = $state('')
+  let copied = $state(false)
+  let resetCopied: ReturnType<typeof setTimeout>
+
+  async function copyDiagnostics(): Promise<void> {
+    await window.api.copyDiagnostics()
+    copied = true
+    clearTimeout(resetCopied)
+    resetCopied = setTimeout(() => (copied = false), 2500)
+  }
   let automaticUpdates = $state(true)
   let configLoaded = $state(false)
   let savingAutomaticUpdates = $state(false)
@@ -84,6 +93,7 @@
       })
     return () => {
       disposed = true
+      clearTimeout(resetCopied)
       unsubscribe()
       unsubscribeConfig()
     }
@@ -118,6 +128,13 @@
     </div>
     <div class="text-[12px]">{info?.platform ?? '…'}</div>
   </div>
+  <button
+    class="self-start py-2 text-xs font-medium hover:underline"
+    aria-live="polite"
+    onclick={() => run(copyDiagnostics)}
+  >
+    {copied ? $i18n.t('logs.copied') : $i18n.t('settings.about.copyDiagnostics')}
+  </button>
   {#if update.status !== 'unsupported'}
     <div class="flex min-w-0 items-center justify-between gap-[16px] py-[7px]">
       <div>
